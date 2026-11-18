@@ -29,7 +29,7 @@ set "VS_PATH=%VS_INSTALL%\Common7\Tools\VsDevCmd.bat"
 
 REM Build profile (flag may be in any position). Default = ERR when no flag.
 REM Flags: --vanilla --err --convergence2 --convergence3 --erte --goldenage --goldenage361
-REM        --vins --reborn --graceborne --throne. Each profile scopes its own
+REM        --vins --reborn --graceborne --throne --gardenofeyes. Each profile scopes its own
 REM        data/<p>, src/generated_<p>, builds/build-<p>, releases/pre-release-<p>
 REM        (err: data/err, but the unsuffixed src/generated + builds/build). MFG_PROFILE
 REM        is exported so build_pipeline.py + config.py pick the data source.
@@ -43,6 +43,7 @@ echo %*| findstr /i /c:"--vins" >nul && set "MFG_PROFILE=vins"
 echo %*| findstr /i /c:"--reborn" >nul && set "MFG_PROFILE=reborn"
 echo %*| findstr /i /c:"--graceborne" >nul && set "MFG_PROFILE=graceborne"
 echo %*| findstr /i /c:"--throne" >nul && set "MFG_PROFILE=throne"
+echo %*| findstr /i /c:"--gardenofeyes" >nul && set "MFG_PROFILE=gardenofeyes"
 REM --goldenage361 must come LAST: findstr /c:"--goldenage" above also matches it,
 REM so this line overwrites MFG_PROFILE=goldenage back to goldenage361 when 361 is passed.
 echo %*| findstr /i /c:"--goldenage361" >nul && set "MFG_PROFILE=goldenage361"
@@ -123,6 +124,12 @@ if "%MFG_PROFILE%"=="throne" set "PKG_PREFIX=DarkMoonThrone"
 if "%MFG_PROFILE%"=="throne" set "SNAP_DIR=%SCRIPT_DIR%releases\pre-release-throne"
 if "%MFG_PROFILE%"=="throne" set "DISP_PROFILE=throne"
 if "%MFG_PROFILE%"=="throne" set "README_SRC=%SCRIPT_DIR%assets\README_throne.txt"
+if "%MFG_PROFILE%"=="gardenofeyes" set "BUILD_DIR=%SCRIPT_DIR%builds\build-gardenofeyes"
+if "%MFG_PROFILE%"=="gardenofeyes" set "GEN_SUBDIR=generated_gardenofeyes"
+if "%MFG_PROFILE%"=="gardenofeyes" set "PKG_PREFIX=TheGardenOfEyes"
+if "%MFG_PROFILE%"=="gardenofeyes" set "SNAP_DIR=%SCRIPT_DIR%releases\pre-release-gardenofeyes"
+if "%MFG_PROFILE%"=="gardenofeyes" set "DISP_PROFILE=gardenofeyes"
+if "%MFG_PROFILE%"=="gardenofeyes" set "README_SRC=%SCRIPT_DIR%assets\README_gardenofeyes.txt"
 echo [PROFILE] %DISP_PROFILE%  build=%BUILD_DIR%  gen=%GEN_SUBDIR%
 REM --skip-shared: caller (tools\build_all.py orchestrator) already ran gen_shared
 REM once; skip it here so parallel per-profile builds don't race on src\generated_shared.

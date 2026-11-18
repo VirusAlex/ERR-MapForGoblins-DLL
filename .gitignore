@@ -24,6 +24,7 @@ src/generated_vins/
 src/generated_reborn/
 src/generated_graceborne/
 src/generated_throne/
+src/generated_gardenofeyes/
 
 # Release + snapshot packages, zips, and the changelog all live under releases\
 releases/

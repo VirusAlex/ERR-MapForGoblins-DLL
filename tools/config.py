@@ -49,8 +49,11 @@ PROJECT_DIR = TOOLS_DIR.parent
 #   'throne'      -> data source = a MERGED view of the Throne ER overhaul's mod
 #                    overlay over vanilla (partial overlay, same staging as the other
 #                    overlay profiles; ME2 mod, Chinese overhaul w/ engus text)
+#   'gardenofeyes' -> data source = a MERGED view of The Garden of Eyes overhaul's mod
+#                    overlay over vanilla (partial overlay - 989 MSBs, 470 EMEVDs; msg only
+#                    the engus/araae _dlc02 layers; ships TheGardenOfEyes.dll + ERSkeletonMan.dll)
 PROFILE = os.environ.get("MFG_PROFILE", "err").strip().lower()
-if PROFILE not in ("err", "vanilla", "convergence2", "convergence3", "erte", "goldenage", "goldenage361", "vins", "reborn", "graceborne", "throne"):
+if PROFILE not in ("err", "vanilla", "convergence2", "convergence3", "erte", "goldenage", "goldenage361", "vins", "reborn", "graceborne", "throne", "gardenofeyes"):
     PROFILE = "err"
 
 # Profile-scoped intermediate/generated data dir: data/<profile>/ for every profile, err included.
@@ -97,6 +100,7 @@ VINS_MOD_DIR = None         # Elden Vins overhaul's ME2 'mod' overlay dir
 REBORN_MOD_DIR = None       # Elden Ring Reborn overhaul's ME2 'mod' overlay dir
 GRACEBORNE_MOD_DIR = None   # Graceborne overhaul's ME3 'mod' overlay dir
 THRONE_MOD_DIR = None       # Throne ER overhaul's ME2 'TL' overlay dir
+GARDENOFEYES_MOD_DIR = None # The Garden of Eyes overhaul's mod overlay dir
 SMITHBOX_DIR = None
 DARKSCRIPT_RESOURCES = None  # path to <DarkScript3>/Resources/ (optional)
 EXE_DIR = None              # folder of alternate eldenring.exe builds (anchor rebase proof)
@@ -156,6 +160,10 @@ if _config_path.exists():
     if _throne:
         THRONE_MOD_DIR = Path(_throne)
 
+    _goe = _cfg.get("paths", "gardenofeyes_mod_dir", fallback="").strip()
+    if _goe:
+        GARDENOFEYES_MOD_DIR = Path(_goe)
+
     _sb = _cfg.get("paths", "smithbox_dir", fallback="").strip()
     if _sb:
         SMITHBOX_DIR = Path(_sb)
@@ -186,7 +194,7 @@ if GAME_DIR:
 # (overlay-over-vanilla, built by tools/prepare_merged_src.py as the first stage).
 if PROFILE == "vanilla":
     DATA_SRC_DIR = GAME_DIR
-elif PROFILE in ("convergence2", "convergence3", "erte", "goldenage", "goldenage361", "vins", "reborn", "graceborne", "throne"):
+elif PROFILE in ("convergence2", "convergence3", "erte", "goldenage", "goldenage361", "vins", "reborn", "graceborne", "throne", "gardenofeyes"):
     DATA_SRC_DIR = DATA_DIR / "merged_src"
 else:
     DATA_SRC_DIR = ERR_MOD_DIR
@@ -209,7 +217,7 @@ def require_data_src_dir():
     if PROFILE == "vanilla":
         print("ERROR: vanilla profile needs a UXM-unpacked game_dir.")
         print(f"  Set game_dir in {_config_path} (must contain loose regulation.bin, map/, event/, msg/).")
-    elif PROFILE in ("convergence2", "convergence3", "erte", "goldenage", "goldenage361", "vins", "reborn", "graceborne", "throne"):
+    elif PROFILE in ("convergence2", "convergence3", "erte", "goldenage", "goldenage361", "vins", "reborn", "graceborne", "throne", "gardenofeyes"):
         key = PROFILE + "_mod_dir"
         print(f"ERROR: {PROFILE} merged source dir not staged yet.")
         print(f"  Set {key} in {_config_path}, then run tools/prepare_merged_src.py")

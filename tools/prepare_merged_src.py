@@ -27,6 +27,7 @@ standalone:  py prepare_merged_src.py
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -42,6 +43,11 @@ MERGE_SETS = [
     ("map/MapStudio", "*.msb.dcx"),
     ("event", "*.emevd.dcx"),
 ]
+# The names the game itself loads from those folders (vanilla also has m60.emevd / m61.emevd).
+GAME_NAME = {
+    "map/MapStudio": re.compile(r"^m\d\d_\d\d_\d\d_\d\d\.msb\.dcx$", re.IGNORECASE),
+    "event": re.compile(r"^(common|common_func|m\d\d(_\d\d_\d\d_\d\d)?)\.emevd\.dcx$", re.IGNORECASE),
+}
 
 
 def _stage_file(src: Path, dst: Path) -> str:
@@ -125,6 +131,12 @@ def collect_plan(overlay: Path, base: Path):
                 d = root / rel
                 if d.is_dir():
                     for f in d.glob(glob):
+                        if not GAME_NAME[rel].match(f.name):
+                            # Not a name the game loads, so not part of the mod as played. The
+                            # Garden of Eyes ships '-m60_40_55_00.msb.dcx' (a map its author set
+                            # aside); every map-reading stage parsed its name and one died on it.
+                            print(f"  skipping {rel}/{f.name}: not a file name the game loads")
+                            continue
                         names[f.name] = f
             for name, src in names.items():
                 plan[f"{rel}/{name}"] = src
@@ -133,7 +145,7 @@ def collect_plan(overlay: Path, base: Path):
 
 def main():
     base = config.GAME_DIR
-    if config.PROFILE not in ("convergence2", "convergence3", "erte", "goldenage", "goldenage361", "vins", "reborn", "graceborne", "throne"):
+    if config.PROFILE not in ("convergence2", "convergence3", "erte", "goldenage", "goldenage361", "vins", "reborn", "graceborne", "throne", "gardenofeyes"):
         print(f"NOTE: profile is '{config.PROFILE}' - merged staging only applies "
               f"to overlay profiles; nothing to do.")
         return 0

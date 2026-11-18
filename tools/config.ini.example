@@ -59,6 +59,13 @@ graceborne_mod_dir =
 # overlays). Example: C:\Games\ThroneER\TL
 throne_mod_dir =
 
+# Optional: path to The Garden of Eyes overhaul's mod overlay dir (the folder holding
+# its regulation.bin, map/, event/, msg/ and TheGardenOfEyes.dll), for the gardenofeyes
+# build profile (build.bat ... --gardenofeyes). game_dir must also be set and
+# UXM-unpacked (partial overlay -> staged merged-over-vanilla, same as the other
+# overlays). Example: C:\Games\TheGardenOfEyes2025
+gardenofeyes_mod_dir =
+
 # Optional: path to SmithBox install (only needed by some research scripts
 # under tools/_*.py — not required by the core build pipeline).
 # Example: C:\Tools\Smithbox_2_1_2_2016_02_16_a

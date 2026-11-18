@@ -640,6 +640,40 @@ def main():
         'Read', BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy,
         None, Array[SysType]([_str_type]), None)
 
+    def great_rune_restore_events():
+        """event id -> (restored-lot offset, taken-item offset) into an InitializeCommonEvent call's
+        ArgData, for every common_func event that restores a Great Rune: Display Banner 26 (Great
+        Rune Restored) + Award Items + Remove Item From Player. Read from the build's own
+        common_func, so a mod's copy is found the way the stock 90005110 is - The Garden of Eyes
+        restores Radahn's rune through 90005115, 90005110 plus one flag gate, and with only the stock
+        id known his Great Rune had no marker. The call's ArgData is the 8-byte slot + event id
+        header, then the parameters, hence +8 on each parameter's source byte."""
+        found = {}
+        path = ERR_MOD_DIR / 'event' / 'common_func.emevd.dcx'
+        try:
+            tmp_cf = os.path.join(tempfile.gettempdir(), str(os.getpid()) + '_mfg_common_func.tmp')
+            SysFile.WriteAllBytes(tmp_cf, SoulsFormats.DCX.Decompress(str(path)).ToArray())
+            emevd_cf = _emevd_read.Invoke(None, Array[Object]([tmp_cf]))
+            _safe_unlink(tmp_cf)
+        except Exception:
+            emevd_cf = None
+        for ev in (emevd_cf.Events if emevd_cf is not None else ()):
+            instrs = list(ev.Instructions)
+            kind = [(int(i.Bank), int(i.ID)) for i in instrs]
+            if not any(k == (2007, 2) and bytes(instrs[n].ArgData)[:1] == b'\x1a'
+                       for n, k in enumerate(kind)):
+                continue
+            lot_src = item_src = None
+            for p in ev.Parameters:
+                k = kind[int(p.InstructionIndex)]
+                if k == (2003, 36) and int(p.TargetStartByte) == 0:
+                    lot_src = int(p.SourceStartByte)
+                elif k == (2003, 24) and int(p.TargetStartByte) == 4:
+                    item_src = int(p.SourceStartByte)
+            if lot_src is not None and item_src is not None:
+                found[int(ev.ID)] = (lot_src + 8, item_src + 8)
+        return found or {TOWER_EVENT: (20, 24)}  # no readable common_func: the stock event
+
     # Template events that award items: event_id -> (entity_offset, lot_offset, min_args)
     # Each entry verified against DarkScript3 ER emedf:
     # the template body MUST contain `2003:36 Award Items (Including Clients)`
@@ -741,6 +775,8 @@ def main():
     GREAT_RUNE_GOODS_TYPE = 15  # EquipParamGoods.goodsType of a restored Great Rune
     boss_item_calls = []   # (map_name, award flag, [lots])
     tower_pairs = []       # (inactive rune item, restored lot)
+    tower_events = great_rune_restore_events()
+    print(f'  Great Rune restore event(s) in common_func: {sorted(tower_events)}')
     # award flag -> [(map of the EMEVD that sets it, the flags that event sets ON)]. The map
     # matters: Margit and Morgott are one character, so the Leyndell event that awards Morgott's
     # rune sets Margit's Stormveil flag too, and only the map tells the two bosses apart.
@@ -782,8 +818,10 @@ def main():
                         boss_item_calls.append((map_name, award_flag,
                                                 [l for l in (lot_a, lot_b) if l > 0]))
                     continue
-                if event_id == TOWER_EVENT and len(args) >= 28:
-                    restored_lot, taken_item = struct.unpack_from('<ii', args, 20)
+                if event_id in tower_events and len(args) >= max(tower_events[event_id]) + 4:
+                    lot_off, item_off = tower_events[event_id]
+                    restored_lot = struct.unpack_from('<i', args, lot_off)[0]
+                    taken_item = struct.unpack_from('<i', args, item_off)[0]
                     if taken_item > 0 and restored_lot > 0:
                         tower_pairs.append((taken_item, restored_lot))
                     continue
