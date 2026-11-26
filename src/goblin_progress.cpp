@@ -323,6 +323,16 @@ bool row_switch_gate_off(const goblin::generated::MapEntry &e)
 // (goblin_collected.cpp), so after the switch it can read "not collected" again - it can be picked again.
 bool row_absent_from_world(const goblin::generated::MapEntry &e)
 {
+    // A dialogue reward (MapEntry::cond): one marker per copy of the NPC who gives it. Received, it
+    // counts once, on its first copy; not yet received, a copy counts while it stands there and can
+    // still give it - so the reward is in the total once, wherever the NPC is, and out of it while
+    // nobody can hand it over (the NPC dead, hostile, or the quest past it).
+    if (e.cond != 0)
+    {
+        const bool received = e.data.textDisableFlagId1 != 0 && goblin::flag_is_set(e.data.textDisableFlagId1);
+        if (received) return (e.cond & goblin::generated::kCondSecondary) != 0;
+        if (!goblin::map_condition_open(e.cond)) return true;
+    }
     if (e.state_flag == 0 || !goblin::generated::state_rule_exists_only_then(e.state_show)) return false;
     return !goblin::generated::state_rule_open(e.state_show, goblin::flag_is_set(e.state_flag));
 }

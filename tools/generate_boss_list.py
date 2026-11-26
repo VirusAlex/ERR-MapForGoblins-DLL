@@ -95,6 +95,17 @@ def main():
                 if t:
                     place_names[int(e.ID)] = t
             break
+    # NpcName text -> id (all layers; the later DLC layer wins), so an ERR boss whose marker name
+    # matches no codex variant of its model can still be labelled with its own HP-bar name
+    # (generate_loot: Godefroy the Grafted is a c4750 like Godrick, and the codex only names Godrick).
+    npc_name_by_text = {}
+    for f in sorted(msgbnd.Files, key=lambda f: str(f.Name).lower()):
+        if 'NpcName' in str(f.Name):
+            fmg = rfb(_fmg_read, f.Bytes, '.fmg')
+            for e in fmg.Entries:
+                t = str(e.Text).strip() if e.Text else ''
+                if t and t != '[ERROR]' and int(e.ID) > 0:
+                    npc_name_by_text[t.lower()] = int(e.ID)
 
     # All MSB entities
     print("Scanning MSB entities...")
@@ -602,6 +613,7 @@ def main():
                     'x': e['x'], 'y': e['y'], 'z': e['z'],
                     'map': e['map'], 'enemyModel': e['model'],
                     'npcParamId': e['npc'],
+                    'npcNameId': npc_name_by_text.get(boss_name.lower().strip(), 0) if boss_name else 0,
                     'clearedEventFlagId': cflag,
                     'killEventFlagId': kill_flag,
                     'wmpTextId1': wmp_text_id,

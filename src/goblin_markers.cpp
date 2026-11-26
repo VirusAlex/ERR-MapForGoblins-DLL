@@ -261,6 +261,8 @@ const char *category_name(generated::Category c)
         case C::LootCraftingMaterials: return "Loot - Crafting Materials";
         case C::LootMPFingers: return "Loot - MP-Fingers";
         case C::LootMaterialNodes: return "Loot - Material Nodes";
+        case C::LootMaterialNodesSmithing: return "Loot - Material Nodes (Smithing Stones)";
+        case C::LootMaterialNodesGloveworts: return "Loot - Material Nodes (Gloveworts)";
         case C::LootReusables: return "Loot - Reusables";
         case C::LootSmithingStones: return "Loot - Smithing Stones";
         case C::LootSmithingStonesLow: return "Loot - Smithing Stones (Low)";

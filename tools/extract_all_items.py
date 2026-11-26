@@ -26,6 +26,12 @@ OUTPUT_DIR       = config.DATA_DIR
 PARAMDEF_DIR     = config.PARAMDEF_DIR
 
 from unreachable import is_unreachable_in_err
+
+# The entity group ERR puts every enemy of its optional "Additional Enemies" setting into.
+ERR_ADDITIONAL_ENEMIES_GROUP = 749635500
+
+# Dialogue-reward fields a record carries from extract_talk_rewards.py through to generate_loot.
+TALK_KEYS = ('talkCond', 'talkSecondary')
 from emevd_broken import is_spawn_broken, report as report_broken_spawns
 
 UNDERGROUND_AREAS = {12}
@@ -398,6 +404,7 @@ def main():
 
     treasures = []
     msb_errors = 0
+    skipped_additional = 0   # ERR "Additional Enemies" parts left out of the drop pass
     # Lots whose MSB Treasure events bind ONLY to unreachable DummyAssets
     # (eid=0, no group IDs). These are orphan rows in ItemLotParam_map that
     # the engine never delivers - used to skip them in the fallback enrich
@@ -548,6 +555,14 @@ def main():
             # them, so their drops never trigger and any map marker is phantom.
             if int(getattr(p, 'GameEditionDisable', 0) or 0) == 1:
                 continue
+            # ERR's optional "Additional Enemies" (Reforged Settings): extra copies of a tile's
+            # enemies, all in entity group ERR_ADDITIONAL_ENEMIES_GROUP (parts *_97xx). They exist
+            # only with the setting on, and they carry the ORIGINAL enemy's lot and flag - so the
+            # shared-flag filter in generate_loot saw two enemies on one flag and dropped the
+            # original's marker too (2.3.10.1: the Living Jar of Belurat Gaol; 98 drops in all).
+            if ERR_ADDITIONAL_ENEMIES_GROUP in [int(g) for g in p.EntityGroupIDs]:
+                skipped_additional += 1
+                continue
             npc_id = int(p.NPCParamID)
             lot_id = npc_to_map_lot.get(npc_id, 0)
             lot_source = 'map'
@@ -580,7 +595,8 @@ def main():
                 'lotSource': lot_source,
             })
 
-    print(f'  Found {len(treasures)} placements ({msb_errors} MSB errors)')
+    print(f'  Found {len(treasures)} placements ({msb_errors} MSB errors, '
+          f'{skipped_additional} optional ERR Additional Enemies skipped)')
     enemy_count = sum(1 for t in treasures if t.get('source') == 'enemy')
     print(f'    ({len(treasures) - enemy_count} treasures + {enemy_count} enemy drops)')
 
@@ -1278,9 +1294,61 @@ def main():
             scripted_matched += 1
     print(f'  {scripted_matched} scripted literal-award drops matched to entities')
 
+    # Items an NPC hands out in dialogue (extract_talk_rewards.py): one record per NPC copy that can
+    # give it, carrying the copy's show condition (talkCond) for the DLL. A lot something else already
+    # places (a treasure, a drop) keeps that source instead.
+    talk_path = OUTPUT_DIR / 'talk_rewards.json'
+    if talk_path.exists():
+        placed = {t['itemLotId'] for t in treasures}
+        has_primary = set()   # lots whose first copy (the one the Progress page counts) is taken
+        n_talk = n_talk_skip = 0
+        for rw in json.loads(talk_path.read_text(encoding='utf-8')):
+            if rw['lot'] in placed:
+                n_talk_skip += 1
+                continue
+            for pl in rw['placements']:
+                mi = parse_map_name(pl['map'])
+                if not mi:
+                    continue
+                treasures.append({
+                    'map': mi['map'], 'areaNo': mi['areaNo'], 'p1': mi['p1'], 'p2': mi['p2'],
+                    'x': pl['x'], 'y': pl['y'], 'z': pl['z'],
+                    'itemLotId': rw['lot'], 'partName': pl['name'],
+                    'source': 'talk', 'npcParamId': pl['npc'],
+                    'talkGotFlag': rw['gotFlag'], 'talkCond': pl['cond'],
+                    # The Progress page counts a reward once: the first copy carries it, the others
+                    # only while they stand (talkSecondary; see goblin_progress.cpp) - across scripts
+                    # too (two NPCs who hand out the same Tonic of Forgetfulness lot).
+                    'talkSecondary': rw['lot'] in has_primary,
+                })
+                has_primary.add(rw['lot'])
+                n_talk += 1
+        print(f'  {n_talk} dialogue-reward placements added ({n_talk_skip} lots already placed elsewhere)')
+
+    # A lot that an EMEVD kill award hands out (source 'emevd' on an enemy) AND an MSB treasure of
+    # the same tile also binds: the kill is what the player gets, the treasure is a dead copy. The one
+    # known case is the Furnace Golem of m61_48_40 (lot 2048400020: Furnace Visage + Viridian Hidden
+    # Tear, ERR adds an Ember Piece): 90005301 awards it on the kill, and the hidden treasure
+    # AEG099_090_9000 ~210 units away binds it too - the game hands it out once, from the golem, but
+    # both spots got a marker.
+    # The tile is the fine tile the record ends up on: an enemy placed in a supertile MSB carries it
+    # as a part-name prefix ('m61_48_40_00-c5170_9000') and is only remapped further down.
+    def owner_tile(tr):
+        m = re.match(r'(m\d\d_\d\d_\d\d)_\d\d-', tr.get('partName') or '')
+        return m.group(1) if m else tr['map'][:9]
+    kill_lots = {(owner_tile(tr), tr['itemLotId']) for tr in treasures
+                 if tr.get('source') == 'emevd' and tr.get('enemyModel')}
+    dead_copies = [tr for tr in treasures if tr.get('source') == 'treasure'
+                   and (owner_tile(tr), tr['itemLotId']) in kill_lots]
+    if dead_copies:
+        dead_ids = {id(tr) for tr in dead_copies}
+        treasures = [tr for tr in treasures if id(tr) not in dead_ids]
+        for tr in dead_copies:
+            print(f"  dropped treasure copy of a kill award: {tr['map']} {tr['partName']} lot {tr['itemLotId']}")
+
     print('\n=== Cross-referencing data ===')
     # Build set of all MSB treasure base lot IDs (to avoid treating them as sub-lots)
-    treasure_base_lots = {tr['itemLotId'] for tr in treasures if tr.get('source') == 'treasure'}
+    treasure_base_lots = {tr['itemLotId'] for tr in treasures if tr.get('source') in ('treasure', 'talk')}
     print(f'  {len(treasure_base_lots)} unique treasure base lot IDs')
 
     database = []
@@ -1423,6 +1491,8 @@ def main():
                                               and tr.get('defeatFlag')) else 0
         if kill_flag_hide:
             event_flag = kill_flag_hide
+        if not event_flag and tr.get('talkGotFlag'):
+            event_flag = tr['talkGotFlag']  # the flag the dialogue sets as it gives the item
         items = extract_lot_items(base_lot)
 
         # For sub-lots with their own getItemFlagId, create separate records
@@ -1463,6 +1533,9 @@ def main():
                     sub_record['defeatFlag'] = tr['defeatFlag']
                 if tr.get('emevdEventId'):
                     sub_record['emevdEventId'] = tr['emevdEventId']
+                for k in TALK_KEYS:
+                    if k in tr:
+                        sub_record[k] = tr[k]
                 database.append(sub_record)
 
         if not items:
@@ -1500,6 +1573,9 @@ def main():
             record['emevdEventId'] = tr['emevdEventId']
         if tr.get('partBucket'):
             record['partBucket'] = tr['partBucket']
+        for k in TALK_KEYS:
+            if k in tr:
+                record[k] = tr[k]
         database.append(record)
 
     print(f'  {len(database)} records (no lot: {no_lot}, no items: {no_items})')

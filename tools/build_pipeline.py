@@ -54,6 +54,17 @@ EVENT_DIR = ERR_MOD / 'event'
 REGULATION = ERR_MOD / 'regulation.bin'
 MSGBND = ERR_MOD / 'msg' / 'engus' / 'item_dlc02.msgbnd.dcx'
 
+# The talk archives, MSBs and EMEVDs extract_talk_rewards.py reads: the mod's (or the overlay's), then
+# the base game's - whichever of them exist for this profile.
+_overlay_dir = getattr(config, PROFILE.upper() + '_MOD_DIR', None)
+TALK_SOURCES = []
+for _root in ([ERR_MOD, _overlay_dir] if PROFILE != 'vanilla' else []) + [config.GAME_DIR]:
+    if _root:
+        for _sub in ('script/talk', 'map/MapStudio', 'event'):
+            _d = Path(_root) / _sub
+            if _d.is_dir() and _d not in TALK_SOURCES:
+                TALK_SOURCES.append(_d)
+
 ROWS_OUT = DATA / 'rows_generated'
 GENERATED_CPP = config.GENERATED_DIR   # src/generated or src/generated_vanilla
 
@@ -236,6 +247,15 @@ STAGES = [
           script='scan_emevd_awards.py',
           also_scripts=['config.py']),
 
+    # Items NPCs hand out in dialogue (talk ESDs), placed on each copy of the NPC with the condition
+    # under which that copy stands there and can still give it. Reads the files the game would load:
+    # the mod's, else the base game's (talk archives are not part of the merged overlay staging).
+    Stage('extract_talk_rewards',
+          inputs=[*TALK_SOURCES, REGULATION, config.PARAMDEF_DIR],
+          outputs=[DATA / 'talk_rewards.json', DATA / 'talk_rewards_skipped.json'],
+          script='extract_talk_rewards.py',
+          also_scripts=['talk_esd.py', 'extract_all_items.py'] + COMMON),
+
     Stage('extract_items',
           # emevd_lot_mapping is NOT read by extract_all_items, but listed as an input
           # on purpose: enrich_fallback mutates items_database.json IN PLACE using the
@@ -244,7 +264,8 @@ STAGES = [
           # the new mapping to a virgin DB (converges one pipeline run after a scan
           # change; same-run ordering puts extract before emevd_scan).
           inputs=[REGULATION, MSB_DIR, MSGBND, config.PARAMDEF_DIR,
-                  DATA / 'emevd_lot_mapping.json'],
+                  DATA / 'emevd_lot_mapping.json',
+                  DATA / 'talk_rewards.json'],
           outputs=[DATA / 'items_database.json',
                    DATA / 'npc_name_ids.json',
                    DATA / 'unreachable_msb_lots.json',
@@ -309,6 +330,7 @@ STAGES = [
                    ROWS_OUT / 'Quest - Progression.rows',
                    ROWS_OUT / 'World - Bosses.rows',
                    DATA / 'loot_lot_linkage.json',
+                   DATA / 'talk_conditions.json',
                    DATA / 'item_icon_table.json'],
           script='generate_loot.py',
           # relocating_spawns.py decides which rows are NOT created (the flee-spawn duplicates), so
@@ -347,7 +369,11 @@ STAGES = [
                   DATA / 'all_gathering_nodes_final.json',
                   DATA / 'gathering_node_flags.json'],
           outputs=[ROWS_OUT / 'Loot - Material Nodes.rows',
-                   ROWS_OUT / 'Loot - Material Nodes_slots.json'],
+                   ROWS_OUT / 'Loot - Material Nodes_slots.json',
+                   ROWS_OUT / 'Loot - Material Nodes (Smithing Stones).rows',
+                   ROWS_OUT / 'Loot - Material Nodes (Smithing Stones)_slots.json',
+                   ROWS_OUT / 'Loot - Material Nodes (Gloveworts).rows',
+                   ROWS_OUT / 'Loot - Material Nodes (Gloveworts)_slots.json'],
           script='generate_material_nodes.py',
           also_scripts=['marker_common.py', 'row_id_registry.py', 'icon_registry.py', 'map_categories.py', 'unreachable.py',
                         'world_variants.py']),
@@ -449,7 +475,7 @@ STAGES = [
                         'row_id_registry.py', 'icon_registry.py', 'map_categories.py', 'config.py']),
 
     Stage('generate_data',
-          inputs=[ROWS_OUT, DATA / 'loot_lot_linkage.json',
+          inputs=[ROWS_OUT, DATA / 'loot_lot_linkage.json', DATA / 'talk_conditions.json',
                   DATA / 'item_icon_table.json',
                   DATA / 'english_fallback.json',
                   INPUTS / 'unprojectable_tiles.json',          # tiles dropped before the bake

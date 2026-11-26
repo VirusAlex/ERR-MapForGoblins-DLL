@@ -64,6 +64,8 @@ CATEGORY_MAP = {
     "Loot - Great Gloveworts": "LootGreatGloveworts",
     "Loot - Greases": "LootGreases",
     "Loot - Material Nodes": "LootMaterialNodes",
+    "Loot - Material Nodes (Smithing Stones)": "LootMaterialNodesSmithing",
+    "Loot - Material Nodes (Gloveworts)": "LootMaterialNodesGloveworts",
     "Loot - Merchant Bell-Bearings": "LootMerchantBellBearings",
     "Loot - MP-Fingers": "LootMPFingers",
     "Loot - Prattling Pates": "LootPrattlingPates",
@@ -205,6 +207,18 @@ def _load_lot_linkage():
             for k, v in raw.items()}
 
 
+def _load_talk_conditions():
+    """row_id(int) -> {'cond': [[[flag, on], ...], ...], 'secondary': bool} from generate_loot's side
+    file: the show condition of a dialogue reward's NPC copy (extract_talk_rewards.py)."""
+    import config
+    p = config.DATA_DIR / 'talk_conditions.json'
+    if not p.exists():
+        return {}
+    with open(p, encoding='utf-8') as f:
+        raw = json.load(f)
+    return {int(k): v for k, v in raw.items()}
+
+
 # mapblob.STATE_SHOW: the rule's polarity as the DLL's goblin::generated::StateShow reads it.
 _SHOW_WHILE = {"on": mapblob.STATE_SHOW["while_on"], "off": mapblob.STATE_SHOW["while_off"]}
 
@@ -257,6 +271,7 @@ def build_map_records(entries, geom_slots=None, state_rules=None):
     variant_hits = defaultdict(int)
 
     lot_linkage = _load_lot_linkage()
+    talk_conds = _load_talk_conditions()
     records = []
 
     for row_id in sorted(entries.keys()):
@@ -312,6 +327,10 @@ def build_map_records(entries, geom_slots=None, state_rules=None):
             "real_posX": float(rx), "real_posZ": float(rz),
             "state_flag": state_flag, "state_show": state_show,
         })
+        tc = talk_conds.get(row_id)
+        if tc:
+            records[-1]["cond"] = tc["cond"]
+            records[-1]["cond_secondary"] = bool(tc.get("secondary"))
 
     # One line per rule, so a bake says how many markers each state rule governs - and a rule that
     # matched nothing (a profile without that tile) is visible instead of silently inert.
@@ -320,6 +339,11 @@ def build_map_records(entries, geom_slots=None, state_rules=None):
         when = "ON" if show == mapblob.STATE_SHOW["while_on"] else "OFF"
         print(f"  world state: {tile} shown while flag {flag} is {when}: {n} markers"
               + ("  (WARNING: no marker on this tile)" if n == 0 else ""))
+    n_cond = sum(1 for r in records if r.get("cond"))
+    if talk_conds:
+        print(f"  dialogue rewards: {n_cond} markers shown by their NPC's condition"
+              + (f"  (WARNING: {len(talk_conds) - n_cond} conditions matched no row)"
+                 if n_cond != len(talk_conds) else ""))
     for (disaster, variant), n in sorted(variant_hits.items()):
         print(f"  world state: {n} marker(s) exist only while flag {disaster} is {'ON' if variant else 'OFF'} "
               f"(one version of its tiles)")

@@ -26,6 +26,10 @@ namespace goblin
     // Returns false if the flag id is 0 or the flag API isn't resolved yet.
     bool flag_is_set(uint32_t flag_id);
 
+    // Does a marker's show condition hold now (MapEntry::cond, blob v4: the dialogue rewards'
+    // "this copy of the NPC stands here and can still give it")? True for cond 0. Reads live flags.
+    bool map_condition_open(uint16_t cond);
+
     // Progress-tab "focus" mode: when set, the live map shows ONLY the focused
     // category's UNCOLLECTED markers IN the focused region (everything else
     // hidden), swapped to the glow-highlight icon, so the player sees where its

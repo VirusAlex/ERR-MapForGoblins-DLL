@@ -117,7 +117,7 @@ All map data is compiled into the DLL itself - no external data files needed at 
 ## Data Pipeline
 
 Each profile's map data is generated from that game/mod's own files (params, MSB, EMEVD,
-FMG) through a Python pipeline orchestrated by `tools/build_pipeline.py` (37 stages,
+FMG) through a Python pipeline orchestrated by `tools/build_pipeline.py` (38 stages,
 hash-based incremental cache; ERR-only stages such as the Rune/Ember Pieces skip
 themselves on the other profiles):
 
@@ -127,6 +127,8 @@ regulation.bin + MSB + EMEVD + FMG  (+ committed inputs/)
     ├─► extract_goods_categories, extract_tutorial_codex, extract_placename_dump,
     │   extract_english_fallback, extract_itemlot_csv       → category / text tables
     ├─► extract_rune_positions, finalize_pieces (ERR)       → Rune/Ember Piece positions
+    ├─► extract_talk_rewards                                → items NPCs give in dialogue, per NPC
+    │                                                         copy, with its show condition
     ├─► build_entity_index, scan_emevd_awards, extract_all_items, build_grace_index,
     │   enrich_fallback_with_emevd                          → items database + entity/award index
     │

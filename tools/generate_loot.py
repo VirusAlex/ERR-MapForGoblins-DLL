@@ -890,6 +890,13 @@ def resolve_enemy_tutorial_id(enemy_model, npc_param_id, vanilla_place_name=None
     return base_id
 
 
+def _boss_name_key(name):
+    """A boss name for comparing a codex entry with an NpcName: case, a trailing '(variant)' and
+    hyphen-vs-space ('Bell-Bearing' / 'Bell Bearing') do not count as a different name."""
+    n = re.sub(r'\s*\([^)]*\)\s*$', '', name or '')
+    return re.sub(r'[\s-]+', ' ', n).strip().lower()
+
+
 REMEMBRANCE_GOODS_TYPE = 3   # EquipParamGoods.goodsType of a boss Remembrance
 
 
@@ -970,6 +977,10 @@ def boss_flag_drop_records(boss_by_flag):
     return records
 
 
+# row_id -> {'cond': DNF, 'secondary': bool} for dialogue rewards (write_rows fills it, main writes it).
+TALK_CONDS = {}
+
+
 def write_rows(records, filepath, icon_id, start_id, lot_linkage=None):
     """Write row file + slots JSON from records.
 
@@ -1008,6 +1019,10 @@ def write_rows(records, filepath, icon_id, start_id, lot_linkage=None):
                     _lt = 2 if rec.get('source') == 'enemy' else 1
                 lot_linkage[row_id] = [int(_lot), _lt,
                                        1 if rec.get('lotAggregate') else 0]
+        # A dialogue reward's show condition (extract_talk_rewards.py): which copy of the NPC
+        # stands there and can still give it. generate_data packs it into the map table.
+        if rec.get('talkCond'):
+            TALK_CONDS[row_id] = {'cond': rec['talkCond'], 'secondary': bool(rec.get('talkSecondary'))}
 
         # Primary item ID for localized text, offset-encoded by item category:
         #   cat=1 (goods):    id as-is         → DLL reads GoodsName FMG
@@ -1299,6 +1314,7 @@ def main():
     # Flee-spawns already shown by a boss row of their own; the rest get one appended below.
     covered_spawns = set()
     text_matched = 0
+    name_over_codex = 0  # bosses named by their NpcName because no codex variant matched
     for rec in sorted(boss_list, key=lambda r: (r['areaNo'], r.get('gridX', 0), r.get('gridZ', 0))):
         area = rec['areaNo']
         gx = rec.get('gridX', 0)
@@ -1342,6 +1358,17 @@ def main():
         # Same enemy elsewhere: another placement of the SAME model usually has a proper NpcName
         # (the avatars above are named on their other spots), so borrow it before giving up.
         name_id = rec.get('npcNameId', 0)
+        # The boss has its own name and no codex variant of its model carries it: the variant-digit
+        # fallback then names ANOTHER character of that model (Godefroy the Grafted read "Godrick the
+        # Grafted", Rhyacis "Godrick Soldier", the throne's Godfrey "Hoarah Loux, Warrior"). Its own
+        # NpcName is the HP-bar name, so it wins over a codex entry that does not match. Spelling-only
+        # differences keep the codex entry: NpcName's weapon-variant suffix ("Cleanrot Knight
+        # (Spear)") and "Bell Bearing" for the codex's "Bell-Bearing".
+        if (tutorial_id > 0 and name_id > 0 and vanilla_place_name
+                and _boss_name_key(TUTORIAL_NAMES.get(tutorial_id, ''))
+                != _boss_name_key(vanilla_place_name)):
+            tutorial_id = 0
+            name_over_codex += 1
         if tutorial_id <= 0 and name_id <= 0:
             name_id = boss_name_by_model.get(enemy_model, 0)
         if tutorial_id > 0:
@@ -1419,7 +1446,7 @@ def main():
 
     out_path = OUT_DIR / 'World - Bosses.rows'
     sink.write(out_path)
-    print(f'  Written {boss_count} entries ({text_matched} text-matched) to {out_path.name}')
+    print(f'  Written {boss_count} entries ({text_matched} text-matched, {name_over_codex} named by NpcName over a non-matching codex entry) to {out_path.name}')
 
 
     # ── Great Runes: dropped by story bosses ──
@@ -1509,6 +1536,10 @@ def main():
 
     # Live-loot lot linkage (row_id -> [lotId, lotType]); generate_data.py joins
     # this onto MapEntry so the DLL can read the live ItemLotParam at runtime.
+    cond_path = DATA_DIR / 'talk_conditions.json'
+    with open(cond_path, 'w', encoding='utf-8') as f:
+        json.dump(TALK_CONDS, f)
+    print(f'  Wrote {len(TALK_CONDS)} dialogue-reward show conditions to {cond_path.name}')
     linkage_path = DATA_DIR / 'loot_lot_linkage.json'
     with open(linkage_path, 'w', encoding='utf-8') as f:
         json.dump(LOT_LINKAGE, f)

@@ -84,6 +84,9 @@ enum class Category : uint8_t
     KeyReveredSpiritAshes,
     WorldStrongEnemies,
     KeySpectralSteedRegalia,
+    // Split out of LootMaterialNodes: smithing-stone and glovewort gathering nodes.
+    LootMaterialNodesSmithing,
+    LootMaterialNodesGloveworts,
 };
 
 // A marker's world-state rule: the polarity of MapEntry::state_flag it needs to be shown. The values
@@ -154,7 +157,34 @@ struct MapEntry
     // marker whose state is away still counts on the Progress page, as not collected.
     uint32_t state_flag;   // 0 = no rule
     StateShow state_show;
+    // Show condition (blob v4; dialogue rewards, tools/extract_talk_rewards.py): low 15 bits index
+    // the condition table (1-based, 0 = none), kCondSecondary marks a copy the Progress page counts
+    // only while it stands (one reward handed out by several copies of an NPC counts once). A
+    // condition is an OR of terms, a term an AND of event-flag literals: the NPC copy is where the
+    // marker is, alive, not hostile, and the quest has not moved past the reward. Read by the
+    // visibility test and the Progress page through goblin::map_condition_open (goblin_inject.cpp).
+    uint16_t cond;
 };
+
+constexpr uint16_t kCondSecondary = 0x8000;
+constexpr uint16_t kCondIndexMask = 0x7FFF;
+
+// One literal of a show condition: the event flag and the state it has to be in.
+struct CondLit
+{
+    uint32_t flag;
+    bool on;
+};
+
+// A show condition's terms, from the table the blob carries after its records. `term_len[i]`
+// literals of term i follow each other in `lits`. Empty (n_terms == 0) for index 0 or past the end.
+struct CondView
+{
+    const CondLit *lits;
+    const uint16_t *term_len;
+    uint16_t n_terms;
+};
+CondView map_condition(uint16_t cond);
 
 // Filled by goblin::generated::load_map_data() (src/goblin_map_blob.cpp) at startup, from
 // the packed table in src/generated*/goblin_map_blob_data.cpp. A POINTER, not an array:

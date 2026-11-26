@@ -75,6 +75,10 @@ CATEGORIES = [
     ('Loot - Throwables', 'throwables', 'throw.png'),
     ('Loot - Crafting Materials', 'crafting_materials', 'materials.png'),
     ('Loot - Gloveworts', 'gloveworts', 'glove.png'),
+    # Smithing-stone and glovewort nodes are split out of Material Nodes so they can stay on while
+    # the other gathering nodes are off. nodes.png is a placeholder until they get their own art.
+    ('Loot - Material Nodes (Smithing Stones)', 'material_nodes_smithing', 'nodes.png'),
+    ('Loot - Material Nodes (Gloveworts)', 'material_nodes_gloveworts', 'nodes.png'),
     ('Loot - Material Nodes', 'material_nodes', 'nodes.png'),
 
     ('World - Stakes of Marika', 'stakes_of_marika', 'marika.png'),

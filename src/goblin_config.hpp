@@ -79,6 +79,8 @@ namespace goblin
         extern bool showCraftingMaterials;
         extern bool showMPFingers;
         extern bool showMaterialNodes;
+        extern bool showMaterialNodesSmithing;
+        extern bool showMaterialNodesGloveworts;
         extern bool showReusables;
         extern bool showSmithingStones;
         extern bool showSmithingStonesLow;

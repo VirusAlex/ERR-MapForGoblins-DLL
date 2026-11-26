@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """
-Generate Loot - Material Nodes.rows from MSB gathering nodes.
+Generate the Material Nodes .rows files from MSB gathering nodes.
 
 Scans all_gathering_nodes_final.json for one-time pickup nodes
 (isEnableRepick=True AND isHiddenOnRepick=True) and generates
-WorldMapPointParam marker rows.
+WorldMapPointParam marker rows, split by the item the node gives:
+  Loot - Material Nodes (Smithing Stones).rows - every smithing stone / scadushard node
+  Loot - Material Nodes (Gloveworts).rows      - Grave / Ghost glovewort nodes, Great ones too
+  Loot - Material Nodes.rows                    - every other node
+Each file gets its own _slots.json (geom tracking).
 
-Output: data/rows_generated/Loot - Material Nodes.rows
+Output: data/<profile>/rows_generated/
 """
 
 import json
@@ -19,6 +23,25 @@ import world_variants
 from marker_common import (UNDERGROUND_AREAS, DLC_AREAS, OVERWORLD_AREAS,
                              resolve_location_id, resolve_location_id_at, is_dlc_plane)
 from unreachable import is_unreachable_in_err
+
+# Row file per node item. Smithing stones are goods 10100-10200 (Smithing Stone [1-8], Ancient
+# Dragon, Somber [1-9], Smithing / Somber Scadushard); gloveworts are 10900-10919 (Grave and Ghost
+# [1-9] plus the two Great ones). Players turn the stone and glovewort nodes on separately from the
+# rest - with plain Material Nodes off, these upgrade materials used to vanish with them.
+CAT_OTHER = "Loot - Material Nodes"
+CAT_SMITHING = "Loot - Material Nodes (Smithing Stones)"
+CAT_GLOVEWORTS = "Loot - Material Nodes (Gloveworts)"
+CAT_SLUG = {CAT_OTHER: "material_nodes", CAT_SMITHING: "material_nodes_smithing",
+            CAT_GLOVEWORTS: "material_nodes_gloveworts"}
+
+
+def category_for(goods_id):
+    if 10100 <= goods_id <= 10200:
+        return CAT_SMITHING
+    if 10900 <= goods_id <= 10919:
+        return CAT_GLOVEWORTS
+    return CAT_OTHER
+
 
 def main():
     data_dir = config.DATA_DIR          # data/ or data/vanilla/ per profile
@@ -85,9 +108,12 @@ def main():
     print(f"Deduplicated: {dupes} duplicates removed, {len(unique_nodes)} unique nodes")
     onetime_nodes = unique_nodes
 
-    START_ID = __import__("row_id_registry").base("Loot - Material Nodes")  # z-order slot; see row_id_registry
+    import row_id_registry
+    import icon_registry
     entries = []
     emitted_nodes = []  # node behind entries[i] - same-loop capture for slots.json
+    entry_cat = []      # row file of entries[i]
+    per_cat = {c: 0 for c in CAT_SLUG}
     excluded_unreachable = 0
     for n in onetime_nodes:
         # Skip nodes that sit out of reach in ERR (see unreachable.py).
@@ -100,9 +126,10 @@ def main():
         if not goods_id or goods_id == 17000:
             continue
 
+        cat = category_for(goods_id)
         entry = {
-            "id": START_ID + len(entries),
-            "iconId": __import__("icon_registry").iconid("material_nodes"),
+            "id": row_id_registry.base(cat) + per_cat[cat],  # z-order slot; see row_id_registry
+            "iconId": icon_registry.iconid(CAT_SLUG[cat]),
             "areaNo": area,
             "posX": round(n["x"], 3),
             "posY": round(n["y"], 3),
@@ -148,19 +175,22 @@ def main():
             entry["gridXNo"] = n["p1"]
             entry["dispMask00"] = 1
 
+        per_cat[cat] += 1
         entries.append(entry)
         emitted_nodes.append(n)
+        entry_cat.append(cat)
 
     print(f"Generated {len(entries)} marker rows "
-          f"({excluded_unreachable} skipped as unreachable)")
+          f"({excluded_unreachable} skipped as unreachable): "
+          + ", ".join(f"{c}: {per_cat[c]}" for c in CAT_SLUG))
 
     # Write slots.json for geom tracking. Pair each entry with the node captured in
     # the SAME loop iteration - never reconstruct the list by re-filtering: the loop
     # also skips unreachable nodes, and a re-filter that misses one condition shifts
     # every name/geom_slot after the first exclusion (mislabeled markers + collected-
     # tracking hiding the wrong icon).
-    slots = {}
-    for entry, node in zip(entries, emitted_nodes):
+    slots = {c: {} for c in CAT_SLUG}
+    for entry, node, cat in zip(entries, emitted_nodes, entry_cat):
         # Strip the SoulsFormats duplicate-name decoration: ERR copy-pastes parts keeping
         # the name, the reader disambiguates as "AEG099_931_9006 {2}". In-game the part is
         # plain "AEG099_931_9006" - bake THAT (decorated names parse to no slot/no name and
@@ -171,23 +201,23 @@ def main():
             suffix = int(parts[1])
             slot = suffix - 9000
             # full_name e.g. "AEG099_651_9000"
-            slots[str(entry["id"])] = {"geom_slot": slot, "name_suffix": suffix, "object_name": name}
+            slots[cat][str(entry["id"])] = {"geom_slot": slot, "name_suffix": suffix, "object_name": name}
             if id(node) in variant_only:
-                slots[str(entry["id"])]["variant_only"] = variant_only[id(node)]
+                slots[cat][str(entry["id"])]["variant_only"] = variant_only[id(node)]
 
-    slots_path = out_dir / "Loot - Material Nodes_slots.json"
-    with open(slots_path, "w") as f:
-        json.dump(slots, f, indent=2)
-    print(f"Written {len(slots)} slot entries to {slots_path}")
+    for cat, cat_slots in slots.items():
+        slots_path = out_dir / f"{cat}_slots.json"
+        with open(slots_path, "w") as f:
+            json.dump(cat_slots, f, indent=2)
+        print(f"Written {len(cat_slots)} slot entries to {slots_path}")
 
-    # Write row file
-    out_path = out_dir / "Loot - Material Nodes.rows"
+    # Write the row files
     # The record is rebuilt here rather than handed over as-is: `entries` carries its fields in the
     # order the builder above happened to set them, while the file's order is this loop's. The two
     # differ (id and selectMinZoomStep go in early there, the masks and grid last), so the sink is
     # fed in THIS order - the one every consumer has ever seen.
-    sink = rowsink.RowSink()
-    for e in entries:
+    sinks = {c: rowsink.RowSink() for c in CAT_SLUG}
+    for e, cat in zip(entries, entry_cat):
         fields = {"iconId": e["iconId"]}
         for mask in ("dispMask00", "dispMask01", "pad2_0"):
             if mask in e:
@@ -207,10 +237,11 @@ def main():
         if "textDisableFlagId2" in e:
             fields["textDisableFlagId2"] = e["textDisableFlagId2"]
         fields["selectMinZoomStep"] = e["selectMinZoomStep"]
-        sink.add(e["id"], fields)
-    sink.write(out_path)
-
-    print(f"Written to {out_path}")
+        sinks[cat].add(e["id"], fields)
+    for cat, sink in sinks.items():
+        out_path = out_dir / f"{cat}.rows"
+        sink.write(out_path)
+        print(f"Written to {out_path}")
 
     # Summary
     from collections import Counter

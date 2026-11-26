@@ -20,7 +20,7 @@ namespace goblin::progress
 {
     // Number of Category enum values (contiguous 0..N from goblin_map_data.hpp; its LAST member).
     constexpr int kCategoryCount =
-        static_cast<int>(generated::Category::KeySpectralSteedRegalia) + 1;
+        static_cast<int>(generated::Category::LootMaterialNodesGloveworts) + 1;
 
     struct CatCount
     {

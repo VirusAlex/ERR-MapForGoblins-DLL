@@ -15,14 +15,22 @@ version word is the guard.
   count x record:
     row_id u32, mask u32,
     category u8, lot_type u8, lot_aggregate u8, state_show u8,
-    geom_slot i16, name_suffix i16, name_index u16, pad u16,
+    geom_slot i16, name_suffix i16, name_index u16, cond u16,
     lot_id u32, real_posX f32, real_posZ f32, state_flag u32,
     then one 4-byte value per set mask bit, in FIELD_ORDER: f32 for a position, u32 otherwise.
+  cond_count u32, then per condition: term_count u16, and per term: lit_count u16 followed by
+    lit_count x (flag u32, on u8).
 
 Version 3 added the world-state rule (state_show in the old pad byte, state_flag after real_posZ):
 the marker is shown only while event flag state_flag is ON (1) or OFF (2); 0 = no rule. 3 / 4 read
 the same for the map and mean the marker exists only in that state (out of the Progress total while
 the state is away) - new values in the same byte, so still version 3.
+
+Version 4 added the show CONDITION (dialogue rewards, tools/extract_talk_rewards.py): the record's old
+pad u16 is cond - its low 15 bits index the condition table after the records (1-based, 0 = none), bit
+15 marks a SECONDARY copy (the Progress page counts one reward once). A condition is an OR of terms, a
+term an AND of (event flag, wanted state) literals: an NPC who stands in one of several places, alive,
+not hostile, the quest not past the reward.
 """
 import re
 import struct
@@ -32,7 +40,8 @@ from pathlib import Path
 import rowsink
 
 MAGIC = b"MFGD"
-VERSION = 3
+VERSION = 4
+COND_SECONDARY = 0x8000
 # The record head before the per-field values. src/goblin_map_blob.cpp reads the same bytes.
 RECORD_HEAD = "<IIBBBBhhHHIffI"
 RECORD_HEAD_SIZE = struct.calcsize(RECORD_HEAD)
@@ -121,6 +130,20 @@ def pack(records, categories):
     state_flag / state_show (the world-state rule; absent = none)."""
     names = StringTable()
     body = bytearray()
+    conds, cond_index = [], {}
+
+    def cond_of(r):
+        c = r.get("cond")
+        if not c:
+            return 0
+        key = tuple(tuple((int(f), bool(on)) for f, on in term) for term in c)
+        if key not in cond_index:
+            conds.append(key)
+            cond_index[key] = len(conds)
+            if len(conds) >= COND_SECONDARY:
+                raise ValueError("the condition table outgrew 15 bits; widen the record")
+        return cond_index[key] | (COND_SECONDARY if r.get("cond_secondary") else 0)
+
     for r in records:
         mask = 0
         for name in r["fields"]:
@@ -142,7 +165,7 @@ def pack(records, categories):
             RECORD_HEAD,
             r["row_id"], mask,
             cat, r["lotType"], r["lotAggregate"], state_show,
-            r["geom_slot"], r["name_suffix"], name_index, 0,
+            r["geom_slot"], r["name_suffix"], name_index, cond_of(r),
             r["lotId"],
             float(r["real_posX"]), float(r["real_posZ"]),
             state_flag)
@@ -157,8 +180,15 @@ def pack(records, categories):
                     # and the DLL's field table casts each one to the member's own type.
                     body += struct.pack("<I", int(float(v)) & 0xFFFFFFFF)
 
+    tail = bytearray(struct.pack("<I", len(conds)))
+    for c in conds:
+        tail += struct.pack("<H", len(c))
+        for term in c:
+            tail += struct.pack("<H", len(term))
+            for f, on in term:
+                tail += struct.pack("<IB", f, 1 if on else 0)
     head = MAGIC + struct.pack("<HII", VERSION, len(records), len(names.buf))
-    return bytes(head + bytes(names.buf) + bytes(body))
+    return bytes(head + bytes(names.buf) + bytes(body) + bytes(tail))
 
 
 def unpack(raw):
@@ -187,7 +217,7 @@ def unpack(raw):
 
     out = []
     for _ in range(count):
-        (row_id, mask, cat, lot_type, lot_agg, state_show, geom, suffix, name_index, _pad2,
+        (row_id, mask, cat, lot_type, lot_agg, state_show, geom, suffix, name_index, cond,
          lot_id, rpx, rpz, state_flag) = struct.unpack_from(RECORD_HEAD, raw, off)
         off += RECORD_HEAD_SIZE
         fields = {}
@@ -205,7 +235,29 @@ def unpack(raw):
                     "geom_slot": geom, "name_suffix": suffix, "object_name": name_at(name_index),
                     "lotId": lot_id, "lotType": lot_type, "lotAggregate": lot_agg,
                     "real_posX": rpx, "real_posZ": rpz,
-                    "state_flag": state_flag, "state_show": state_show})
+                    "state_flag": state_flag, "state_show": state_show,
+                    "cond_index": cond & ~COND_SECONDARY, "cond_secondary": bool(cond & COND_SECONDARY)})
+    (n_cond,) = struct.unpack_from("<I", raw, off)
+    off += 4
+    table = []
+    for _ in range(n_cond):
+        (n_terms,) = struct.unpack_from("<H", raw, off)
+        off += 2
+        terms = []
+        for _ in range(n_terms):
+            (n_lits,) = struct.unpack_from("<H", raw, off)
+            off += 2
+            lits = []
+            for _ in range(n_lits):
+                f, on = struct.unpack_from("<IB", raw, off)
+                off += 5
+                lits.append([f, bool(on)])
+            terms.append(lits)
+        table.append(terms)
+    if off != len(raw):
+        raise ValueError(f"packed table: {len(raw) - off} bytes left after the condition table")
+    for r in out:
+        r["cond"] = table[r["cond_index"] - 1] if r["cond_index"] else None
     return out
 
 

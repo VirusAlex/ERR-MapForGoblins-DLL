@@ -19,12 +19,15 @@
 //     geom_slot     i16
 //     name_suffix   i16
 //     name_index    u16     index into strtab; 0 = none
-//     (pad)         u16
+//     cond          u16     show condition (v4; the pad in v3): low 15 bits index the table
+//                           below, 1-based, 0 = none; bit 15 = a secondary copy
 //     lot_id        u32
 //     real_posX     f32
 //     real_posZ     f32
 //     state_flag    u32     the world-state rule's event flag, 0 = none (v3)
 //     then, for each set mask bit in order, 4 bytes: f32 for a position field, u32 otherwise.
+//   cond_count u32 (v4), then per condition: term_count u16, per term: lit_count u16, then
+//     lit_count x (flag u32, on u8).
 
 #include "goblin_map_blob.hpp"
 
@@ -51,7 +54,8 @@ namespace
 {
 
 // 3: the world-state rule (state_show, state_flag) joined the record head.
-constexpr uint16_t kBlobVersion = 3;
+// 4: the show condition (the old pad u16) and the condition table after the records.
+constexpr uint16_t kBlobVersion = 4;
 constexpr size_t kRecordHead = 36;  // tools/mapblob.py RECORD_HEAD_SIZE
 
 // The param fields any generator writes, in the packer's bit order. Adding one goes on the END in
@@ -120,6 +124,17 @@ constexpr size_t kFieldCount = sizeof(kFields) / sizeof(kFields[0]);
 std::vector<MapEntry> g_entries;
 std::vector<char> g_names;
 bool g_loaded = false;
+// The condition table: per condition its first term (into g_cond_terms) and term count; per term
+// its literal count (g_cond_term_len) and first literal (g_cond_term_first) into g_cond_lits.
+struct CondRec
+{
+    uint32_t first_term;
+    uint16_t n_terms;
+};
+std::vector<CondRec> g_conds;
+std::vector<uint16_t> g_cond_term_len;
+std::vector<uint32_t> g_cond_term_first;
+std::vector<CondLit> g_cond_lits;
 
 template <typename T> T take(const unsigned char *&p)
 {
@@ -201,7 +216,7 @@ bool load_map_data()
         e.geom_slot = take<int16_t>(p);
         e.name_suffix = take<int16_t>(p);
         const uint16_t name_index = take<uint16_t>(p);
-        (void)take<uint16_t>(p); // pad
+        e.cond = take<uint16_t>(p);
         e.lotId = take<uint32_t>(p);
         e.real_posX = take<float>(p);
         e.real_posZ = take<float>(p);
@@ -234,15 +249,75 @@ bool load_map_data()
         g_entries.push_back(e);
     }
 
+    // The condition table. Read whole or not at all: a condition the table cannot back is dropped
+    // from its rows (shown without it), never read half.
+    g_conds.clear();
+    g_cond_term_len.clear();
+    g_cond_term_first.clear();
+    g_cond_lits.clear();
+    bool cond_ok = p + 4 <= end;
+    const uint32_t n_cond = cond_ok ? take<uint32_t>(p) : 0;
+    for (uint32_t c = 0; cond_ok && c < n_cond; ++c)
+    {
+        if (p + 2 > end) { cond_ok = false; break; }
+        const uint16_t n_terms = take<uint16_t>(p);
+        g_conds.push_back({static_cast<uint32_t>(g_cond_term_len.size()), n_terms});
+        for (uint16_t t = 0; t < n_terms; ++t)
+        {
+            if (p + 2 > end) { cond_ok = false; break; }
+            const uint16_t n_lits = take<uint16_t>(p);
+            if (p + static_cast<size_t>(n_lits) * 5 > end) { cond_ok = false; break; }
+            g_cond_term_len.push_back(n_lits);
+            g_cond_term_first.push_back(static_cast<uint32_t>(g_cond_lits.size()));
+            for (uint16_t l = 0; l < n_lits; ++l)
+            {
+                const uint32_t flag = take<uint32_t>(p);
+                const uint8_t on = take<uint8_t>(p);
+                g_cond_lits.push_back({flag, on != 0});
+            }
+        }
+    }
+    size_t conditioned = 0, dropped = 0;
+    for (MapEntry &e : g_entries)
+    {
+        const uint16_t idx = e.cond & kCondIndexMask;
+        if (idx == 0) continue;
+        if (!cond_ok || idx > g_conds.size())
+        {
+            e.cond = 0;
+            ++dropped;
+        }
+        else
+            ++conditioned;
+    }
+    if (!cond_ok)
+    {
+        spdlog::error("[mapdata] the condition table is cut short; {} markers shown without their "
+                      "condition", dropped);
+        g_conds.clear();
+    }
+
     MAP_ENTRIES = g_entries.data();
     MAP_ENTRY_COUNT = g_entries.size();
     size_t ruled = 0;
     for (const MapEntry &e : g_entries)
         if (e.state_show != StateShow::Always) ++ruled;
     spdlog::info("[mapdata] {} markers expanded from {} KB packed ({} KB raw), {} of them shown by "
-                 "world state",
-                 MAP_ENTRY_COUNT, MAP_BLOB_SIZE / 1024, MAP_BLOB_RAW_SIZE / 1024, ruled);
+                 "world state, {} by an NPC's condition ({} conditions)",
+                 MAP_ENTRY_COUNT, MAP_BLOB_SIZE / 1024, MAP_BLOB_RAW_SIZE / 1024, ruled, conditioned,
+                 g_conds.size());
     return MAP_ENTRY_COUNT != 0;
+}
+
+CondView map_condition(uint16_t cond)
+{
+    const uint16_t idx = cond & kCondIndexMask;
+    if (idx == 0 || idx > g_conds.size()) return {nullptr, nullptr, 0};
+    const CondRec &c = g_conds[idx - 1];
+    if (c.n_terms == 0) return {nullptr, nullptr, 0};
+    // A condition's terms, and so its literals, were read one after another: they are contiguous.
+    return {g_cond_lits.data() + g_cond_term_first[c.first_term], g_cond_term_len.data() + c.first_term,
+            c.n_terms};
 }
 
 } // namespace goblin::generated

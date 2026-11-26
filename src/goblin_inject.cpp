@@ -100,6 +100,7 @@ struct CategoryRow
                              // (goblin_logic.cpp) and a focus restore THESE, never the live row's.
     uint32_t state_flag;     // MapEntry::state_flag: world-state rule, 0 = none
     StateShow state_show;    // MapEntry::state_show
+    uint16_t cond;           // MapEntry::cond: show condition (dialogue rewards), 0 = none
     int32_t region_id;       // progress region PlaceName id (goblin::progress::region_place_id) for focus
     int32_t baked_text1;     // textId1 as baked (restored when focus removes a fabricated label)
     bool baked_notext;       // isEnableNoText as baked (restored after focus force-show)
@@ -313,7 +314,13 @@ static uint64_t stable_hide_key(const goblin::generated::MapEntry &e)
         mix(static_cast<uint64_t>(static_cast<int64_t>(std::llround(e.real_posZ * scale))));
     };
     mix(3);  // key version
-    mix(static_cast<uint64_t>(e.category));
+    // The smithing-stone and glovewort nodes were split out of LootMaterialNodes; they keep
+    // its category in the key so a node hidden before the split stays hidden.
+    auto key_cat = e.category;
+    if (key_cat == goblin::generated::Category::LootMaterialNodesSmithing ||
+        key_cat == goblin::generated::Category::LootMaterialNodesGloveworts)
+        key_cat = goblin::generated::Category::LootMaterialNodes;
+    mix(static_cast<uint64_t>(key_cat));
     if (e.object_name && e.object_name[0])
     {
         mix('o');
@@ -402,6 +409,32 @@ static bool row_state_open(const CategoryRow &cr)
 {
     if (cr.state_show == StateShow::Always || cr.state_flag == 0) return true;
     return goblin::generated::state_rule_open(cr.state_show, goblin::flag_is_set(cr.state_flag));
+}
+
+// A show condition (MapEntry::cond, blob v4): an OR of AND-terms over event flags. The dialogue
+// rewards carry one - the copy of the NPC that gives the item stands at this marker, alive and not
+// hostile, and the quest has not moved past the reward (tools/extract_talk_rewards.py). Unlike the
+// world-state rule this is NOT lifted for a focused marker: an NPC who is elsewhere or dead cannot
+// hand anything over, so there is nothing to point at.
+bool goblin::map_condition_open(uint16_t cond)
+{
+    const goblin::generated::CondView v = goblin::generated::map_condition(cond);
+    if (v.n_terms == 0) return true;
+    const goblin::generated::CondLit *lit = v.lits;
+    for (uint16_t t = 0; t < v.n_terms; ++t)
+    {
+        bool all = true;
+        for (uint16_t l = 0; l < v.term_len[t]; ++l)
+            if (all && goblin::flag_is_set(lit[l].flag) != lit[l].on) all = false;
+        if (all) return true;
+        lit += v.term_len[t];
+    }
+    return false;
+}
+
+static bool row_cond_open(const CategoryRow &cr)
+{
+    return cr.cond == 0 || goblin::map_condition_open(cr.cond);
 }
 
 // Single "is this marker's icon currently hidden?" test, shared by the focus-highlight
@@ -568,6 +601,8 @@ static bool is_category_enabled(Category cat)
     case Category::LootCraftingMaterials:return goblin::config::showCraftingMaterials;
     case Category::LootMPFingers:        return goblin::config::showMPFingers;
     case Category::LootMaterialNodes:    return goblin::config::showMaterialNodes;
+    case Category::LootMaterialNodesSmithing: return goblin::config::showMaterialNodesSmithing;
+    case Category::LootMaterialNodesGloveworts: return goblin::config::showMaterialNodesGloveworts;
     case Category::LootReusables:        return goblin::config::showReusables;
     case Category::LootSmithingStones:       return goblin::config::showSmithingStones;
     case Category::LootSmithingStonesLow:   return goblin::config::showSmithingStonesLow;
@@ -653,6 +688,8 @@ const char *goblin::category_config_key(generated::Category cat)
     case C::LootCraftingMaterials: return "show_crafting_materials";
     case C::LootMPFingers: return "show_mp_fingers";
     case C::LootMaterialNodes: return "show_material_nodes";
+    case C::LootMaterialNodesSmithing: return "show_material_nodes_smithing";
+    case C::LootMaterialNodesGloveworts: return "show_material_nodes_gloveworts";
     case C::LootReusables: return "show_reusables";
     case C::LootSmithingStones: return "show_smithing_stones";
     case C::LootSmithingStonesLow: return "show_smithing_stones_low";
@@ -1058,8 +1095,11 @@ static std::vector<goblin::HighlightPoint> focus_highlight_points_locked()
 std::unordered_set<uint64_t> goblin::hidden_marker_original_ids()
 {
     std::unordered_set<uint64_t> out;
+    // A dialogue reward whose NPC cannot give it now (elsewhere, dead, hostile, quest past it) is
+    // left out with the done ones: the search's "hide collected" then does not offer it. The
+    // Progress page drops those rows itself before it asks (row_absent_from_world).
     for (const auto &cr : g_category_rows)
-        if (cr.original_row_id != 0 && row_is_hidden(cr))
+        if (cr.original_row_id != 0 && (row_is_hidden(cr) || !row_cond_open(cr)))
             out.insert(cr.original_row_id);
     return out;
 }
@@ -1113,6 +1153,7 @@ void goblin::inject_map_entries()
         uint64_t hide_key_v2; // the same marker's pre-2.1.4 key (migration only)
         uint32_t state_flag;  // world-state rule (MapEntry::state_flag / state_show)
         StateShow state_show;
+        uint16_t cond;        // MapEntry::cond
     };
 
     // Live-loot icons (config::liveLootIcons): a randomized lot may now hold an
@@ -1138,7 +1179,9 @@ void goblin::inject_map_entries()
         const auto &e = generated::MAP_ENTRIES[i];
         bool is_piece = e.category == Category::ReforgedRunePieces ||
                         e.category == Category::ReforgedEmberPieces ||
-                        e.category == Category::LootMaterialNodes;
+                        e.category == Category::LootMaterialNodes ||
+                        e.category == Category::LootMaterialNodesSmithing ||
+                        e.category == Category::LootMaterialNodesGloveworts;
         bool is_kindling = e.category == Category::WorldKindlingSpirits;
         // Live-loot linkage: only for lot-backed loot rows, and never for
         // piece/kindling rows (those are geom/SFX-tracked via collected::).
@@ -1192,7 +1235,7 @@ void goblin::inject_map_entries()
         // (Spoiler-free and non-lot rows leave gate_cat == e.category.)
         entries.push_back({0, e.row_id, &e.data, is_piece, is_kindling, gate_cat, lotId, lotType,
                            e.lotAggregate != 0, stable_hide_key(e), hide_key_v2(e),
-                           e.state_flag, e.state_show});
+                           e.state_flag, e.state_show, e.cond});
     }
 
     spdlog::info("Adding {} map entries ({} live-recategorized, live-loot table ready={})",
@@ -1331,6 +1374,7 @@ void goblin::inject_map_entries()
         uint64_t hide_key_v2;      // pre-2.1.4 key of the same marker (0 for vanilla rows)
         uint32_t state_flag;       // world-state rule (0 / Always for vanilla rows)
         StateShow state_show;
+        uint16_t cond;             // MapEntry::cond (0 for vanilla rows)
     };
 
     std::vector<RowSource> all_rows;
@@ -1340,14 +1384,15 @@ void goblin::inject_map_entries()
     {
         auto *data = old_param_file + old_table->rows[i].param_offset;
         all_rows.push_back({static_cast<int32_t>(old_table->rows[i].row_id), data, false, false,
-                            {}, 0, 0, 0, false, 0, 0, 0, StateShow::Always});
+                            {}, 0, 0, 0, false, 0, 0, 0, StateShow::Always, 0});
     }
     for (auto &entry : entries)
     {
         all_rows.push_back({entry.row_id, reinterpret_cast<const uint8_t *>(entry.data),
                             entry.is_piece, entry.is_kindling, entry.category, entry.original_row_id,
                             entry.lotId, entry.lotType, entry.lotAggregate,
-                            entry.hide_key, entry.hide_key_v2, entry.state_flag, entry.state_show});
+                            entry.hide_key, entry.hide_key_v2, entry.state_flag, entry.state_show,
+                            entry.cond});
     }
 
     std::sort(all_rows.begin(), all_rows.end(),
@@ -1405,6 +1450,7 @@ void goblin::inject_map_entries()
             cr.hide_key_v2 = all_rows[i].hide_key_v2;
             cr.state_flag = all_rows[i].state_flag;
             cr.state_show = all_rows[i].state_show;
+            cr.cond = all_rows[i].cond;
             // Group-2 straight from the MapEntry (data_ptr points INTO MAP_ENTRIES for our rows):
             // the baked values - the switched-chest gate where there is one - whatever the live row
             // is later made to carry.
@@ -1660,7 +1706,20 @@ static void build_state_flags()
 {
     std::map<uint32_t, size_t> seen;
     for (const auto &cr : g_category_rows)
+    {
         if (cr.state_show != StateShow::Always && cr.state_flag != 0) ++seen[cr.state_flag];
+        // A show condition's flags move NPCs between their places: a flip has to re-merge the
+        // open map the same way (one count per marker per flag, however many terms name it).
+        const goblin::generated::CondView v = goblin::generated::map_condition(cr.cond);
+        std::set<uint32_t> mine;
+        const goblin::generated::CondLit *lit = v.lits;
+        for (uint16_t t = 0; t < v.n_terms; ++t)
+        {
+            for (uint16_t l = 0; l < v.term_len[t]; ++l) mine.insert(lit[l].flag);
+            lit += v.term_len[t];
+        }
+        for (uint32_t f : mine) ++seen[f];
+    }
     g_state_flags.clear();
     g_state_counts.clear();
     for (const auto &[flag, n] : seen)
@@ -1726,7 +1785,10 @@ void goblin::apply_category_visibility()
         // them there (native_row_visible decides it for the shipping build). Re-written when a rule's
         // flag flips: see world_state_poll. A focused marker is shown past it, as in native.
         if constexpr (goblin::variants::kLegacyPinMarkers)
+        {
             if (show && !focus_active() && !row_state_open(cr)) show = false;
+            if (show && !row_cond_open(cr)) show = false;
+        }
         unsigned *en[8];
         enable_flag_ptrs(cr.p, en);
         for (int k = 0; k < 8; ++k)
@@ -1907,6 +1969,7 @@ static bool native_row_visible(const CategoryRow &cr, int layer, int focus)
     // is shown past it, as apply_focus_highlight lifts the post-event gates: the player asked
     // where it is.
     if (!focused && !row_state_open(cr)) return false;
+    if (!row_cond_open(cr)) return false;  // the NPC who gives it is not there to give it
     return !native_row_hidden(cr) && !row_group2_gate_off(cr.p);
 }
 
