@@ -26,7 +26,7 @@ def _parse_profile(argv):
 
 
 PROFILE = _parse_profile(sys.argv[1:])
-if PROFILE not in ('err', 'vanilla', 'convergence2', 'convergence3', 'erte', 'goldenage', 'goldenage361', 'vins', 'reborn', 'graceborne', 'throne', 'gardenofeyes'):
+if PROFILE not in ('err', 'vanilla', 'convergence2', 'convergence3', 'erte', 'goldenage', 'goldenage361', 'vins', 'reborn', 'graceborne', 'throne', 'gardenofeyes', 'ageofnight'):
     PROFILE = 'err'
 os.environ['MFG_PROFILE'] = PROFILE  # propagate to every child subprocess
 os.environ['PYTHONUTF8'] = '1'       # child stages read/write text as UTF-8 (non-ASCII game data,
@@ -45,7 +45,7 @@ CACHE_FILE = DATA / '.build_cache.json'
 # The convergence source is a STAGED dir (built by the prepare_merged_src
 # stage below) - create it up front so require_err_mod_dir passes on the
 # very first run; the stage then populates it before anything reads it.
-if PROFILE in ('convergence2', 'convergence3', 'erte', 'goldenage', 'goldenage361', 'vins', 'reborn', 'graceborne', 'throne', 'gardenofeyes'):
+if PROFILE in ('convergence2', 'convergence3', 'erte', 'goldenage', 'goldenage361', 'vins', 'reborn', 'graceborne', 'throne', 'gardenofeyes', 'ageofnight'):
     config.DATA_SRC_DIR.mkdir(parents=True, exist_ok=True)
 
 ERR_MOD = config.require_err_mod_dir()  # profile-aware: mod overlay / vanilla game / merged dir
@@ -271,7 +271,7 @@ STAGES = [
                    DATA / 'unreachable_msb_lots.json',
                    DATA / 'boss_flag_drops.json'],
           script='extract_all_items.py',
-          also_scripts=['unreachable.py'] + COMMON),
+          also_scripts=['unreachable.py', 'dormant_enemies.py'] + COMMON),
 
 
     Stage('grace_index',
@@ -324,7 +324,8 @@ STAGES = [
                   DATA / 'tutorial_title_names.json',
                   DATA / 'grace_position_index.json',
                   DATA / 'english_fallback.json',                       # npcname_known: NpcName ids this profile resolves
-                  DATA / 'npc_name_text_map.json'],
+                  DATA / 'npc_name_text_map.json',
+                  REGULATION],                                          # alt_sources: the other lot's flag
           outputs=[ROWS_OUT / 'Loot - Consumables.rows',
                    ROWS_OUT / 'Equipment - Armaments.rows',
                    ROWS_OUT / 'Quest - Progression.rows',
@@ -336,7 +337,7 @@ STAGES = [
           # relocating_spawns.py decides which rows are NOT created (the flee-spawn duplicates), so
           # a change to that rule has to invalidate this stage or the old rows survive as cached.
           also_scripts=['marker_common.py', 'row_id_registry.py', 'icon_registry.py', 'map_categories.py',
-                        'npcname_known.py', 'relocating_spawns.py']),
+                        'npcname_known.py', 'relocating_spawns.py', 'alt_sources.py']),
 
     Stage('generate_pieces',
           inputs=[DATA / 'ItemLotParam_map.csv',
@@ -367,7 +368,8 @@ STAGES = [
           inputs=[DATA / 'aeg099_item_mapping.json',
                   DATA / 'aeg463_item_mapping.json',
                   DATA / 'all_gathering_nodes_final.json',
-                  DATA / 'gathering_node_flags.json'],
+                  DATA / 'gathering_node_flags.json',
+                  MSB_DIR, EVENT_DIR],                                  # collapsing_floors: trap regions + flags
           outputs=[ROWS_OUT / 'Loot - Material Nodes.rows',
                    ROWS_OUT / 'Loot - Material Nodes_slots.json',
                    ROWS_OUT / 'Loot - Material Nodes (Smithing Stones).rows',
@@ -376,7 +378,7 @@ STAGES = [
                    ROWS_OUT / 'Loot - Material Nodes (Gloveworts)_slots.json'],
           script='generate_material_nodes.py',
           also_scripts=['marker_common.py', 'row_id_registry.py', 'icon_registry.py', 'map_categories.py', 'unreachable.py',
-                        'world_variants.py']),
+                        'world_variants.py', 'collapsing_floors.py', 'undrawn_nodes.py']),
 
     Stage('generate_graces',
           inputs=[REGULATION],
@@ -405,7 +407,7 @@ STAGES = [
           also_scripts=['unreachable.py'] + COMMON),
 
     Stage('generate_imp_statues',
-          inputs=[MSB_DIR],
+          inputs=[MSB_DIR, EVENT_DIR],                   # a seal no map event refers to is skipped
           outputs=[ROWS_OUT / 'World - Imp Statues.rows'],
           script='generate_imp_statues.py',
           also_scripts=['unreachable.py'] + COMMON),
@@ -458,9 +460,11 @@ STAGES = [
                   DATA / 'english_fallback.json',                       # npcname_known: NpcName ids this profile resolves
                   DATA / 'npc_name_text_map.json',
                   INPUTS / 'quest_invader_overrides.json'],
-          outputs=[ROWS_OUT / 'World - Hostile NPC.rows'],
+          outputs=[ROWS_OUT / 'World - Hostile NPC.rows',
+                   ROWS_OUT / 'World - Hostile NPC_slots.json'],         # show-while rules of NPC invasions
           script='generate_hostile_npcs.py',
-          also_scripts=['marker_common.py', 'row_id_registry.py', 'icon_registry.py', 'map_categories.py', 'config.py', 'npcname_known.py']),
+          also_scripts=['marker_common.py', 'row_id_registry.py', 'icon_registry.py', 'map_categories.py', 'config.py', 'npcname_known.py',
+                        'npc_invasions.py', 'collapsing_floors.py']),
 
     # Enemies wired through the common "strong enemy" templates 90005300/301: they stay dead once
     # killed, so each gets a marker that hides (or checkmarks) on its kill flag.
@@ -472,7 +476,8 @@ STAGES = [
           outputs=[ROWS_OUT / 'World - Strong Enemies.rows'],
           script='generate_strong_enemies.py',
           also_scripts=['generate_hostile_npcs.py', 'generate_loot.py', 'marker_common.py',
-                        'row_id_registry.py', 'icon_registry.py', 'map_categories.py', 'config.py']),
+                        'row_id_registry.py', 'icon_registry.py', 'map_categories.py', 'config.py',
+                        'dormant_enemies.py']),
 
     Stage('generate_data',
           inputs=[ROWS_OUT, DATA / 'loot_lot_linkage.json', DATA / 'talk_conditions.json',
@@ -617,7 +622,7 @@ def active_stages():
     """
     if PROFILE == 'vanilla':
         return VANILLA_BOOTSTRAP + [s for s in STAGES if s.name not in ERR_ONLY_STAGES]
-    if PROFILE in ('convergence2', 'convergence3', 'erte', 'goldenage', 'goldenage361', 'vins', 'reborn', 'graceborne', 'throne', 'gardenofeyes'):
+    if PROFILE in ('convergence2', 'convergence3', 'erte', 'goldenage', 'goldenage361', 'vins', 'reborn', 'graceborne', 'throne', 'gardenofeyes', 'ageofnight'):
         return ([_overlay_prepare_stage()] + VANILLA_BOOTSTRAP
                 + [s for s in STAGES if s.name not in ERR_ONLY_STAGES])
     return VANILLA_BOOTSTRAP + STAGES

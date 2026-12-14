@@ -3,7 +3,7 @@
 
 Outputs (into config.DATA_DIR, profile-aware):
   - goods_sort_groups.json       {goods_id: sortGroupId} for goodsType==0 rows
-  - goods_crafting_ids.json      [ids] goodsType==2  (crafting materials)
+  - goods_crafting_ids.json      [ids] goodsType==2, plus recipe-consumed goods of type 14 (crafting materials)
   - goods_sorcery_ids.json       [ids] goodsType in (5, 17)   (sorceries)
   - goods_incantation_ids.json   [ids] goodsType in (16, 18)  (incantations)
   - goods_spirit_ash_ids.json    [ids] goodsType in (7, 8)  (spirit ash summons - BOTH types;
@@ -120,13 +120,47 @@ def main():
                         break
             break
 
+    # Crafting materials are also what the crafting kit CONSUMES: the goods that the recipes
+    # (ShopLineupParam_Recipe.mtrlId -> EquipMtrlSetParam materialId01-06, materialCate 4 = goods)
+    # use up, when they carry the reinforcement-material type (14). Elden Ring Reborn (2026-12)
+    # moved 110 gathering materials to goodsType 14 while its recipes still consume 67 of them
+    # (Smoldering Butterfly in 13 recipes, as in the base game), and the crafting category lost
+    # ~475 markers. The base game has no such row: its type-14 goods are upgrade stones, which no
+    # recipe uses. goodsType-0 recipe inputs (Ruin Fragment, Roundrock) keep their own categories.
+    def param_rows(name):
+        for f in bnd.Files:
+            if os.path.basename(str(f.Name).replace(chr(92), '/')) == name + '.param':
+                tmpp = os.path.join(tempfile.gettempdir(), f'{os.getpid()}_{name}.param')
+                SysFile.WriteAllBytes(tmpp, f.Bytes.ToArray())
+                p = _pr.Invoke(None, Array[Object]([tmpp]))
+                p.ApplyParamdef(defs[str(p.ParamType)])
+                return {int(r.ID): {str(c.Def.InternalName): c.Value for c in r.Cells} for r in p.Rows}
+        return {}
+
+    goods_type = {}
+    for r in goods.Rows:
+        for c in r.Cells:
+            if str(c.Def.InternalName) == 'goodsType':
+                goods_type[int(r.ID)] = int(c.Value)
+                break
+    mtrl_sets = param_rows('EquipMtrlSetParam')
+    consumed = set()
+    for rec in param_rows('ShopLineupParam_Recipe').values():
+        ms = mtrl_sets.get(int(rec.get('mtrlId', -1)), {})
+        for k in range(1, 7):
+            mid, cate = int(ms.get(f'materialId0{k}', -1)), int(ms.get(f'materialCate0{k}', -1))
+            if mid > 0 and cate == 4:
+                consumed.add(mid)
+    recipe_materials = sorted(i for i in consumed if goods_type.get(i) == 14)
+    print(f'  recipe-consumed goods of the reinforcement-material type (14): {len(recipe_materials)}')
+
     def dump(name, obj):
         with open(out / name, 'w', encoding='utf-8') as f:
             json.dump(obj, f)
         print(f'  {name}: {len(obj)}')
 
     dump('goods_sort_groups.json', {str(k): v for k, v in sorted(sort_groups.items())})
-    dump('goods_crafting_ids.json', sorted(by_type[2]))
+    dump('goods_crafting_ids.json', sorted(set(by_type[2]) | set(recipe_materials)))
     dump('goods_sorcery_ids.json', sorted(by_type[5] + by_type[17]))
     dump('goods_incantation_ids.json', sorted(by_type[16] + by_type[18]))
     dump('goods_spirit_ash_ids.json', sorted(by_type[7] + by_type[8]))

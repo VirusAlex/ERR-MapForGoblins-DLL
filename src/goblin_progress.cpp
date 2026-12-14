@@ -280,12 +280,12 @@ bool row_is_collected_baked(const goblin::generated::MapEntry &e)
 }
 
 // A marker is TRACKABLE (belongs in a collection-progress count) only if it can
-// ever register as done: GEOF-capable (geom_slot>=0) or it carries a done flag
+// ever register as done: GEOF-capable (it has a geom_slot) or it carries a done flag
 // (any textDisableFlagId slot, or clearedEventFlagId). Permanent world features with
 // none (Stakes of Marika, Spirit Springs) are excluded so they don't show as forever-0/N.
 bool row_is_trackable(const goblin::generated::MapEntry &e)
 {
-    if (e.geom_slot >= 0) return true;
+    if (e.geom_slot != goblin::generated::kNoGeomSlot) return true;
     const unsigned dis[8] = {e.data.textDisableFlagId1, e.data.textDisableFlagId2,
                              e.data.textDisableFlagId3, e.data.textDisableFlagId4,
                              e.data.textDisableFlagId5, e.data.textDisableFlagId6,

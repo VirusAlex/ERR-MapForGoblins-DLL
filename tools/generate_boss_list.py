@@ -31,21 +31,6 @@ def _safe_unlink(path):
         pass
 
 
-def _bossclass_enemy_near(enemies_by_map, map_name, x, y, z, radius=15.0):
-    """True if a boss-class enemy sits within `radius` of (x,y,z) in map_name.
-    Boss-class = dynamically-spawned (EntityID 0) or a boss/mini-boss entity suffix
-    (700-899). Used to tell a boss the overhaul REMAPPED/REMODELLED (still present, keep)
-    from one it REMOVED (drop) when the vanilla boss EntityID is absent from the build MSB.
-    e.g. Convergence keeps Lansseax as c4353 / Senessax as c3661 (both EntityID 0) at the
-    vanilla spot, but deleted Beastman of Farum Azula's c3970 in m31_03 (only a c4071 beast
-    remains) - so its GameAreaParam-coord fallback would be a phantom marker."""
-    for eid, model, ex, ey, ez in enemies_by_map.get(map_name, ()):
-        if (eid == 0 or 700 <= eid % 1000 <= 899) and \
-           math.dist((x, y, z), (ex, ey, ez)) <= radius:
-            return True
-    return False
-
-
 ERR_MOD_DIR = config.require_err_mod_dir()
 bnd = SoulsFormats.SFUtil.DecryptERRegulation(str(ERR_MOD_DIR / 'regulation.bin'))
 from extract_all_items import load_paramdefs, read_param, param_to_dict
@@ -114,6 +99,10 @@ def main():
     # ALL enabled enemies per map (incl. EntityID 0 dynamically-spawned bosses, which
     # all_entities omits) - used to verify a fallback boss still exists in the build.
     enemies_by_map = defaultdict(list)
+    # Every enabled enemy part by its EntityID AND by each of its entity groups - EntityID-0 parts
+    # included: an overhaul's stand-in boss can carry no id of its own and be addressed by EMEVD
+    # through a group (part_by_ref, used by the defeat-flag presence check below).
+    part_by_ref = defaultdict(list)
     for msb_path in sorted(MSB_DIR.glob('*.msb.dcx')):
         map_name = msb_path.name.replace('.msb.dcx', '')
         try:
@@ -136,6 +125,15 @@ def main():
             enemies_by_map[map_name].append(
                 (eid, str(p.ModelName), round(float(p.Position.X), 3),
                  round(float(p.Position.Y), 3), round(float(p.Position.Z), 3)))
+            ref = {'model': str(p.ModelName), 'npc': int(p.NPCParamID),
+                   'x': round(float(p.Position.X), 3), 'y': round(float(p.Position.Y), 3),
+                   'z': round(float(p.Position.Z), 3), 'map': map_name, 'area': area,
+                   'gridX': p1, 'gridZ': p2, 'partName': str(p.Name)}
+            if eid > 0:
+                part_by_ref[eid].append(ref)
+            for g in (p.EntityGroupIDs or []):
+                if int(g) > 0:
+                    part_by_ref[int(g)].append(ref)
             if eid > 0:
                 groups = set()
                 if p.EntityGroupIDs:
@@ -284,10 +282,26 @@ def main():
         # at arg offset 8 and the boss entity at offset 16. Build entity -> flag so
         # we can map the (entity-valued) GameAreaParam field to the true flag.
         emevd_defeat = {}       # entity id -> real defeat flag (field bosses)
+        # defeat flag -> the character entities (ids or groups) an event that sets it waits on: the
+        # boss-death templates' entity, the defeat-banner entity, and every character the same event
+        # tests (IfCharacterDeadAlive / HP: bank 4, entity at offset 4). Used to tell a boss the
+        # build REMOVED from one it re-placed, by what the game itself checks - see the fallback.
+        flag_setters = defaultdict(set)
+        # Only an event that actually RUNS can set a flag: one some InitializeEvent / InitializeCommonEvent
+        # starts (or a constructor, 0 / 50). Vanilla m20_01 holds a complete "Needle Knight Leda" boss event
+        # (20012850: HP bars, defeat banner, flag 20010850 on the death of 20010850-54) that nothing ever
+        # initializes - its characters exist nowhere; the real Leda fight is the pseudo-multiplayer invasion
+        # hosted by 20010725 (checked on the Deck 2026-12-09). Collected per event, kept if it runs.
+        initialized = {0, 50}
+        event_setters = []      # (event id, characters it waits on, flags it sets ON)
         dungeon_map_flags = {}  # map "mAA_BB_CC_00" -> set(defeat flags) (catacomb/dungeon)
         BOSS_DEATH_EVENTS = {90005860, 90005861, 90005880}  # field: arg0=flag, arg2=entity
         DUNGEON_BOSS_EVENT = 90005646                        # dungeon: arg0=flag
-        for ep in sorted((ERR_MOD_DIR / 'event').glob('*.emevd.dcx')):
+        # Every EMEVD as the game loads it: the profile's own file, else the base game's (a profile
+        # that ships only some event files still runs the game's others, common.emevd among them).
+        _ev_files = {q.name: q for q in (config.GAME_DIR / 'event').glob('*.emevd.dcx')}
+        _ev_files.update({q.name: q for q in (ERR_MOD_DIR / 'event').glob('*.emevd.dcx')})
+        for ep in [_ev_files[n] for n in sorted(_ev_files)]:
             mp = ep.name.replace('.emevd.dcx', '')
             try:
                 em = rfb(_emevd_read, SoulsFormats.DCX.Decompress(str(ep)), '.emevd')
@@ -304,9 +318,21 @@ def main():
                 # never set -> the marker never gets its checkmark / never hides).
                 # Map boss entity -> the FIRST flag set ON after the defeat banner.
                 pending_boss_ent = 0
+                ev_chars, ev_flags_on = set(), set()
                 for ins in ev.Instructions:
                     b = int(ins.Bank); iid = int(ins.ID)
                     a = bytes(ins.ArgData)
+                    if b == 4 and len(a) >= 8:
+                        ce = _struct.unpack_from('<i', a, 4)[0]
+                        if ce > 0:
+                            ev_chars.add(ce)
+                    elif b == 2003 and iid in (12, 15) and len(a) >= 4:
+                        ce = _struct.unpack_from('<i', a, 0)[0]
+                        if ce > 0:
+                            ev_chars.add(ce)
+                    elif b == 2003 and iid in (66, 69) and len(a) >= 12:
+                        if _struct.unpack_from('<i', a, 8)[0] == 1 and _struct.unpack_from('<i', a, 4)[0] > 0:
+                            ev_flags_on.add(_struct.unpack_from('<i', a, 4)[0])
                     if b == 2003 and iid in (12, 15) and len(a) >= 4:
                         pending_boss_ent = _struct.unpack_from('<i', a, 0)[0]
                     elif b == 2003 and iid in (66, 69) and pending_boss_ent > 0 and len(a) >= 12:
@@ -315,10 +341,14 @@ def main():
                         if st == 1 and fl > 0:
                             emevd_defeat.setdefault(pending_boss_ent, fl)
                             pending_boss_ent = 0  # only the first flag after the banner
+                if ev_chars and ev_flags_on:
+                    event_setters.append((int(ev.ID), ev_chars, ev_flags_on))
                 for ins in ev.Instructions:
                     if int(ins.Bank) != 2000:
                         continue
                     a = bytes(ins.ArgData)
+                    if int(ins.ID) in (0, 6) and len(a) >= 8:
+                        initialized.add(_struct.unpack_from('<i', a, 4)[0])
                     if len(a) < 12:
                         continue
                     eid = _struct.unpack_from('<i', a, 4)[0]
@@ -327,8 +357,16 @@ def main():
                         ent = _struct.unpack_from('<i', a, 16)[0]
                         if df > 0 and ent > 0:
                             emevd_defeat.setdefault(ent, df)
+                            # live only if the event holding this template call runs
+                            event_setters.append((int(ev.ID), {ent}, {df}))
                     elif eid == DUNGEON_BOSS_EVENT and df > 0:
                         dungeon_map_flags.setdefault(mp, set()).add(df)
+        # The common event files' own events are started the same way (InitializeEvent in common's
+        # constructor), and the per-map events by their map's 0 / 50 - all collected above.
+        for ev_id, chars, flags_on in event_setters:
+            if ev_id in initialized:
+                for fl in flags_on:
+                    flag_setters[fl] |= chars
         # Only trust a dungeon's template flag when it is unambiguous (one boss).
         dungeon_flag = {m: next(iter(s)) for m, s in dungeon_map_flags.items() if len(s) == 1}
         print(f"  boss-death EMEVD scan: {len(emevd_defeat)} field entity->flag, "
@@ -338,10 +376,15 @@ def main():
         seen_flags = set()
         matched = 0
         phantom_dropped = 0
+        # Parts that already back a boss row through its own entity: a fallback row resolving to one of
+        # them is the same fight under another GameAreaParam row - not a second marker.
+        backed_parts = {(all_entities[r]['map'], all_entities[r]['partName'])
+                        for r in ga_data if r in all_entities}
         for rid, row in sorted(ga_data.items()):
             flag = int(row.get('defeatBossFlagId', 0) or 0)
             if rid < 10000000 or flag <= 0:
                 continue  # test rows (0, 1, 9999991/2)
+            raw_flag = flag
             # Replace the entity-valued GameAreaParam field with the real death
             # flag from the boss-death event, matched by entity (rid) or by the
             # field value itself (== entity for field bosses).
@@ -378,12 +421,28 @@ def main():
                 z = round(float(row.get('bossPosZ', 0) or 0), 3)
                 map_name = f'm{area:02d}_{gx:02d}_{gz:02d}_00'
                 model, npc = '', 0
-                # Boss EntityID absent from this build's MSB: keep the (vanilla-coord)
-                # marker ONLY if a boss-class enemy still sits at the spot (boss remapped/
-                # remodelled). Otherwise the overhaul removed the boss -> drop the phantom.
-                if not _bossclass_enemy_near(enemies_by_map, map_name, x, y, z):
+                # Boss EntityID absent from this build's MSB. Present or not is decided the way the
+                # game decides the fight: a RUNNING event sets this defeat flag on the death of some
+                # characters (flag_setters). One of them an enabled part of the build (by id or entity
+                # group) -> the boss is there (a re-placed / remodelled stand-in), and the marker goes on
+                # that part. None -> nothing can ever set the flag: the build removed the boss (or the
+                # fight never existed, like vanilla's dead Leda event), and the marker could never clear.
+                chars = flag_setters.get(flag, set()) | flag_setters.get(raw_flag, set())
+                hits = [r for c in sorted(chars) for r in part_by_ref.get(c, ())]
+                if not hits:
                     phantom_dropped += 1
+                    print(f"  boss row {rid} {map_name} flag {flag} not emitted: "
+                          + (f"its fight's characters {sorted(chars)[:5]} are in no map of this build" if chars
+                             else "no running event sets its defeat flag"))
                     continue
+                h = next((r for r in hits if r['map'] == map_name), hits[0])
+                if (h['map'], h['partName']) in backed_parts:
+                    print(f"  boss row {rid} flag {flag}: its fight is {h['map']} {h['partName']}, "
+                          f"already a boss row of its own - not doubled")
+                    continue
+                area, gx, gz = h['area'], h['gridX'], h['gridZ']
+                x, y, z = h['x'], h['y'], h['z']
+                map_name, model, npc = h['map'], h['model'], h['npc']
 
             # Name resolution: NpcParam.nameId when set; else the EMEVD
             # boss-bar assignment (DisplayBossHealthBar scan); else the

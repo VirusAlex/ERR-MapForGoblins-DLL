@@ -4,6 +4,7 @@
 import sys
 import io
 import os
+import struct
 import tempfile
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
@@ -38,6 +39,30 @@ _str_type = SysType.GetType('System.String')
 _msbe_read = asm.GetType('SoulsFormats.MSBE').GetMethod('Read',
     BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy,
     None, Array[SysType]([_str_type]), None)
+_emevd_read = asm.GetType('SoulsFormats.EMEVD').GetMethod('Read',
+    BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy,
+    None, Array[SysType]([_str_type]), None)
+_event_values = {}
+
+
+def map_event_values(map_name):
+    """Every 32-bit argument of the map's EMEVD as the game loads it (the profile's copy, else the base
+    game's; a tile version without its own file uses the _00 one). Empty when the map has no events."""
+    if map_name not in _event_values:
+        vals = set()
+        for name in dict.fromkeys((map_name, map_name[:-2] + '00')):
+            path = next((r / 'event' / f'{name}.emevd.dcx' for r in (ERR_MOD_DIR, config.GAME_DIR)
+                         if (r / 'event' / f'{name}.emevd.dcx').exists()), None)
+            if path is None:
+                continue
+            em = rfb(_emevd_read, SoulsFormats.DCX.Decompress(str(path)), '.emevd')
+            for ev in em.Events:
+                for ins in ev.Instructions:
+                    a = bytes(ins.ArgData)
+                    vals.update(struct.unpack_from('<I', a, o)[0] for o in range(0, len(a) - 3, 4))
+            break
+        _event_values[map_name] = vals
+    return _event_values[map_name]
 
 
 def rfb(rm, data, suf='.bin'):
@@ -72,6 +97,7 @@ def main():
     print("Scanning MSBs for Imp Statue seals...")
     seals = []
     seen = set()
+    inert = []
 
     for msb_path in sorted(MSB_DIR.glob('*.msb.dcx')):
         map_name = msb_path.name.replace('.msb.dcx', '')
@@ -118,6 +144,15 @@ def main():
             else:
                 tile_base = area * 1000000 + gx * 10000
             activation_flag = tile_base + suffix
+            # A seal is opened by its map's event (the key prompt, then this flag). A statue no event
+            # of its map refers to - neither its entity nor its flag - cannot be opened, and a marker
+            # on it would never clear: ERR's m31_90 has two, copied with Leyndell's entity ids
+            # (1110157x) into a map that has no EMEVD at all. Every seal of vanilla / Convergence 3
+            # passes (38 / 37).
+            vals = map_event_values(map_name)
+            if activation_flag not in vals and eid not in vals:
+                inert.append(f'{map_name} {p.Name} (entity {eid}, flag {activation_flag})')
+                continue
 
             seals.append({
                 'area': area, 'gx': gx, 'gz': gz,
@@ -128,12 +163,15 @@ def main():
 
     seals.sort(key=lambda s: (s['area'], s['gx'], s['gz']))
     print(f"  {len(seals)} unique imp statue seals")
+    for n in inert:
+        print(f"  not emitted, no event of its map refers to it (cannot be opened): {n}")
 
-    # Deduplicate by position (different assets at same seal location)
+    # Deduplicate by position (different assets at same seal location). Same tile only: open-world
+    # coordinates are tile-local and repeat from tile to tile.
     deduped = []
     seen_pos = set()
     for s in seals:
-        key = (s['area'], round(s['x'], 0), round(s['z'], 0))
+        key = (s['area'], s['gx'], s['gz'], round(s['x'], 0), round(s['z'], 0))
         if key in seen_pos:
             continue
         seen_pos.add(key)

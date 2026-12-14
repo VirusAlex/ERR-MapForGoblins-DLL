@@ -20,14 +20,11 @@ import json
 import config
 
 CACHE = config.PROJECT_DIR / "data" / "relocating_flee_spawns.json"
-RADIUS = 50.0   # loot within this of the flee-spawn boss is its duplicate drop
-
 _cache = None
 
 
 def load():
-    """[{tile: (a, gx, gz), flag, death_flag, x, y, z, enemy_id, model}], empty if not detected yet.
-
+    """[{tile: (a, gx, gz), flag, death_flag, part, x, y, z, enemy_id, model}], empty if not detected yet.
     Read once per process: every generator that filters against it would otherwise re-read the same
     file for every row.
     """
@@ -41,52 +38,42 @@ def load():
     return _cache
 
 
-def _num(fields, name, default=0):
-    v = fields.get(name, default)
+def _tile_of(map_name):
+    """'m60_37_51_00' -> (60, 37, 51); None for anything else."""
+    parts = str(map_name or "").split("_")
     try:
-        return float(v)
-    except (TypeError, ValueError):
-        return float(default)
+        return int(parts[0][1:]), int(parts[1]), int(parts[2])
+    except (IndexError, ValueError):
+        return None
 
 
-def at_tile(fields, tile):
-    return (int(_num(fields, "areaNo", -1)) == tile[0]
-            and int(_num(fields, "gridXNo", -1)) == tile[1]
-            and int(_num(fields, "gridZNo", -1)) == tile[2])
+def duplicate_drop(rec):
+    """True for a loot record dropped by a flee-spawn: the item is not obtainable there.
 
-
-def near(fields, x, z, radius=RADIUS):
-    dx = _num(fields, "posX", 1e9) - x
-    dz = _num(fields, "posZ", 1e9) - z
-    return dx * dx + dz * dz <= radius * radius
-
-
-def has_enemy(fields, enemy_id):
-    """The marker names that enemy in any of its text slots."""
-    if not enemy_id:
-        return False
-    return any(int(_num(fields, f"textId{i}", 0)) == enemy_id for i in range(1, 9))
-
-
-def duplicate_drop(fields):
-    """True for a loot/rune marker sitting on a flee-spawn: the item is not obtainable there.
-
-    Tile, position AND the enemy's name. A drop marker carries the item in slot 1 and the enemy in
-    slot 2, so the enemy test is what separates "this boss's drop" from any unrelated marker that
-    happens to stand in the same clearing - dropping it would delete innocent markers.
+    By identity, not position: the record's map tile and MSB part (items_database partName) are the
+    flee-spawn's own (Lansseax: m60_37_51 c4510_9000). An unrelated marker in the same clearing has
+    another part and is left alone.
     """
-    for s in load():
-        if (at_tile(fields, s["tile"]) and has_enemy(fields, s["enemy_id"])
-                and near(fields, s["x"], s["z"])):
-            return True
-    return False
+    tile = _tile_of(rec.get("map"))
+    part = str(rec.get("partName") or "")
+    return bool(part) and any(s["tile"] == tile and s.get("part") == part for s in load())
 
 
-def boss_marker_for(fields):
-    """The flee-spawn this BOSS marker stands on, or None. Matched on the enemy id as well, so a
-    different boss that happens to stand nearby is left alone."""
+def duplicate_piece(item):
+    """True for a rune/ember piece record the flee-spawn part drops (its part name or entity id)."""
+    tile = _tile_of(item.get("map"))
+    name = str(item.get("name") or "").split(" ")[0]
+    eid = int(item.get("entity_id") or 0)
+    return any(s["tile"] == tile and ((name and s.get("part") == name) or (eid and eid == s.get("death_flag")))
+               for s in load())
+
+
+def boss_marker_for(rec):
+    """The flee-spawn a boss_list record stands for, or None: same tile, and its defeat flag is the
+    flee-spawn's death flag (= the part's EntityID). A different boss nearby has its own flag."""
+    tile = _tile_of(rec.get("map"))
+    flag = int(rec.get("clearedEventFlagId") or 0)
     for s in load():
-        if (at_tile(fields, s["tile"]) and has_enemy(fields, s["enemy_id"])
-                and near(fields, s["x"], s["z"])):
+        if s["tile"] == tile and flag and flag == s.get("death_flag"):
             return s
     return None

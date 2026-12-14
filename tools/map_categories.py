@@ -101,4 +101,8 @@ EXTRA_ICONS = [
     # Focus ring drawn as an EXTRA marker ON TOP of the isolated category's markers -
     # the marker's own icon is never replaced. Same art the overlay projected.
     ('highlight', 'highlight.png'),
+    # An NPC session's sign (npc_invasions.py: invade an NPC / help one) in World - Hostile NPC: the
+    # strong-enemy figure in the hostile-NPC orange, without the frame (scratch/tools/session_icon), so the
+    # sign does not read as the NPC standing there.
+    ('npc_session', 'npc_session.png'),
 ]

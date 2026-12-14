@@ -13,6 +13,8 @@ reloads at once. In ERR flag 300 also goes back OFF (Roundtable Hold braziers), 
 resets. The game keeps the collected state (GEOF) of the two versions apart, under their exact tile ids.
 """
 
+import re
+
 DISASTER_FLAGS = (300, 310, 330)
 OVERWORLD_AREAS = range(50, 89)   # eldenring-rs BlockId::is_overworld
 
@@ -47,6 +49,11 @@ def split_map(map_name):
     return area, gx, gz, int(idx[0]), int(idx[1])
 
 
+def _base(name):
+    """The asset name without a duplicate-copy tag (' {2}' from SoulsFormats, ' [2]' from our extraction)."""
+    return re.split(r' [\{\[]', str(name))[0]
+
+
 def single_variant_tags(items, same=0.5):
     """For items on disaster tiles: {id(item): variant} for every item whose spot exists in ONE version of its
     tile only (no item of the other version within `same` m in x, y and z). Items with a twin in the other version
@@ -67,7 +74,11 @@ def single_variant_tags(items, same=0.5):
         for v in (0, 1):
             other = versions.get(1 - v, [])
             for it in versions.get(v, []):
-                if not any(abs(it['x'] - o['x']) <= same and abs(it['z'] - o['z']) <= same
+                # A twin is the SAME asset (name) at the same spot: the shared marker carries one GEOF slot,
+                # so an item the other version keeps under another name there (vanilla m61_44_45
+                # AEG463_625_9002 vs _9000 in _10) is not its twin - each gets its own version-only marker.
+                if not any(_base(it['name']) == _base(o['name'])
+                           and abs(it['x'] - o['x']) <= same and abs(it['z'] - o['z']) <= same
                            and abs(it.get('y', 0.0) - o.get('y', 0.0)) <= same for o in other):
                     tags[id(it)] = v
     return tags

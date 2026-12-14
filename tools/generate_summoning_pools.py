@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate World - Summoning Pools.rows from SignPuddleParam + MSB position matching."""
+"""Generate World - Summoning Pools.rows from the maps' SignPool events (effigy + pool id)."""
 
 import sys
 import io
@@ -30,13 +30,10 @@ def _safe_unlink(path):
         pass
 
 
-from extract_all_items import load_paramdefs, read_param, param_to_dict
 from marker_common import (OUT_DIR, UNDERGROUND_AREAS, DLC_AREAS, OVERWORLD_AREAS,
                              resolve_location_id, resolve_location_id_at)
 
 ERR_MOD_DIR = config.require_err_mod_dir()
-bnd = SoulsFormats.SFUtil.DecryptERRegulation(str(ERR_MOD_DIR / 'regulation.bin'))
-paramdefs = load_paramdefs()
 
 _str_type = SysType.GetType('System.String')
 _msbe_read = asm.GetType('SoulsFormats.MSBE').GetMethod('Read',
@@ -55,132 +52,84 @@ def rfb(rm, data, suf='.bin'):
     return r
 
 
+def _map_files():
+    """Every MSB as the game loads it: the profile's own copy, else the base game's."""
+    files = {}
+    for root in (config.GAME_DIR / 'map' / 'MapStudio', ERR_MOD_DIR / 'map' / 'MapStudio'):
+        for p in root.glob('*.msb.dcx'):
+            files[p.name] = p                       # the profile's copy wins (read second)
+    return [files[n] for n in sorted(files)]
+
+
 def main():
-    # Step 1: Read SignPuddleParam for positions and flags
-    print("Loading SignPuddleParam...")
-    sp = read_param(bnd, 'SignPuddleParam', paramdefs)
-    sp_fields = {'unknown_0x24', 'unknown_0x28',
-                 'unknown_0x2c', 'unknown_0x30', 'unknown_0x34',
-                 'unknown_0x3c'}
-    sp_data = param_to_dict(sp, sp_fields)
-
-    pools = []
-    for rid, row in sorted(sp_data.items()):
-        if rid == 0:
-            continue
-        flag = int(row.get('unknown_0x3c', 0))
-        map_ref = int(row.get('unknown_0x28', 0))
-        x = round(float(row.get('unknown_0x2c', 0)), 3)
-        y = round(float(row.get('unknown_0x30', 0)), 3)
-        z = round(float(row.get('unknown_0x34', 0)), 3)
-
-        # Decode dungeon map_ref: area + block*256
-        if map_ref < 100000:
-            area = map_ref % 256
-            block = map_ref // 256
-        else:
-            area = 0  # overworld - will resolve via MSB
-            block = 0
-
-        pools.append({
-            'rid': rid, 'flag': flag, 'map_ref': map_ref,
-            'x': x, 'y': y, 'z': z,
-            'area': area, 'block': block,
-            'gx': 0, 'gz': 0, 'resolved': area > 0,
-        })
-
-    print(f"  {len(pools)} pools from SignPuddleParam")
-
-    # Step 2: Scan MSB for AEG099_015 to resolve overworld tiles
-    print("Scanning MSBs for AEG099_015 positions...")
-    MSB_DIR = ERR_MOD_DIR / 'map' / 'MapStudio'
-    msb_pools = []  # (area, gx, gz, x, y, z, map_name)
-    seen_pos = set()
-
-    for msb_path in sorted(MSB_DIR.glob('*.msb.dcx')):
-        map_name = msb_path.name.replace('.msb.dcx', '')
+    # Pools come from the maps, not from SignPuddleParam. An MSB SignPool event names the effigy asset
+    # (SignPartName) and the pool id (SignPuddleParamID), and activating that effigy sets the event flag
+    # of that id - whatever the param holds. Checked in game 2026-12-09 (vanilla 1.17.1, m10_00 rebuilt
+    # as a me3 package):
+    #  - the plain effigy set 670130, its event's id;
+    #  - with its event's id changed to the pre-renumbering 10000041 - what Convergence 3's maps still
+    #    carry for every pool they ship - the effigy activated all the same and set 10000041, not 670131
+    #    (common event 6909 converts the old flags to the new ones once per save, so it does not help);
+    #  - an effigy moved 38 u still activated its pool where it stood.
+    # So the marker goes on the effigy the event names and hides on the event's id. The row's own
+    # coordinates are not the effigy's anyway (the base game's DLC pools sit 6-121 u from theirs). A pool
+    # whose effigy is gone or disabled is not emitted: there is nothing to activate.
+    print("Reading SignPool events...")
+    pools, missing = [], []
+    for path in _map_files():
+        map_name = path.name.replace('.msb.dcx', '')
         parts = map_name.split('_')
         if len(parts) < 4:
             continue
-        area = int(parts[0][1:])
-        gx = int(parts[1])
-        gz = int(parts[2])
         try:
-            msb = rfb(_msbe_read, SoulsFormats.DCX.Decompress(str(msb_path)), '.msb')
-        except:
+            msb = rfb(_msbe_read, SoulsFormats.DCX.Decompress(str(path)), '.msb')
+        except Exception:
             continue
-        for p in msb.Parts.Assets:
-            if int(getattr(p, 'GameEditionDisable', 0) or 0) == 1:
-                continue  # disabled placement - engine doesn't spawn it
-            if str(p.ModelName) != 'AEG099_015':
+        events = list(msb.Events.SignPools)
+        if not events:
+            continue
+        assets = {str(a.Name): a for a in msb.Parts.Assets}
+        for ev in events:
+            flag = int(ev.SignPuddleParamID)
+            a = assets.get(str(ev.SignPartName or ''))
+            if a is None or int(getattr(a, 'GameEditionDisable', 0) or 0) == 1:
+                missing.append(f"{map_name} pool {flag}: effigy {ev.SignPartName} "
+                               f"{'not in the map' if a is None else 'disabled (GameEditionDisable)'}")
                 continue
-            mx = round(float(p.Position.X), 3)
-            mz = round(float(p.Position.Z), 3)
-            key = (area, round(mx, 0), round(mz, 0))
-            if key in seen_pos:
+            if flag <= 0:
+                missing.append(f"{map_name} {a.Name}: event without a pool id")
                 continue
-            seen_pos.add(key)
-            msb_pools.append((area, gx, gz, mx, float(p.Position.Y), mz, map_name))
+            area, gx, gz = int(parts[0][1:]), int(parts[1]), int(parts[2])
+            pos = (float(a.Position.X), float(a.Position.Y), float(a.Position.Z))
+            # The same effigy in the two versions of a tile (_00 / _10: same asset, same spot), each naming
+            # its own id (Convergence 3 / ERTE / Reborn keep the old id in one of them): one marker that
+            # hides on either - the game sets the id of the version it loaded. Different effigies at one
+            # spot stay separate pools (Convergence 3 stacks all eight of the Haligtree's at one point,
+            # each with its own id).
+            key = (area, gx, gz if area in (60, 61) else 0)
+            dup = next((q for q in pools if q['key'] == key and q['asset'] == str(a.Name)
+                        and math.dist(q['pos'], pos) < 1.0), None)
+            if dup is not None:
+                if flag not in dup['flags']:
+                    dup['flags'].append(flag)
+                continue
+            pools.append({'flags': [flag], 'key': key, 'pos': pos, 'asset': str(a.Name)})
+    print(f"  {len(pools)} pools placed on their effigy")
+    for m in missing:
+        print(f"    not emitted: {m}")
+    multi = [p['flags'] for p in pools if len(p['flags']) > 1]
+    if multi:
+        print(f"  pools with more than one id (hide on any): {multi}")
 
-    print(f"  {len(msb_pools)} unique MSB positions")
-
-    # Step 3: Match unresolved pools (overworld) to MSB by position.
-    #
-    # IN 3D, INCLUDING Y. Both coordinate sets are TILE-LOCAL, so local X/Z repeat from tile to
-    # tile and an X/Z-only distance can hand a pool to the wrong map by a fraction of a unit while
-    # missing the height by a kilometre. That is not hypothetical: SignPuddleParam row 670800 (the
-    # DLC pool in m61_46_41 at local y=329.7) beat m60_53_57's own pool by 0.257u in X/Z and was
-    # planted in the Mountaintops, 1292.564u below the real one - so that tile showed two pools,
-    # the phantom being the visible one, and the DLC tile showed none. Y separates them cleanly:
-    # the true match is exact (dY=0.000 for m60_53_57's own pool, dY=0.233 for the DLC one).
-    # Measured over the vanilla data: 3D changes the answer for that one pool and agrees with the
-    # old metric for the other 64.
-    unresolved = [p for p in pools if not p['resolved']]
-    resolved_count = 0
-    for pool in unresolved:
-        best_dist = 999
-        best_match = None
-        for area, gx, gz, mx, my, mz, map_name in msb_pools:
-            dx = pool['x'] - mx
-            dy = pool['y'] - my
-            dz = pool['z'] - mz
-            dist = math.sqrt(dx*dx + dy*dy + dz*dz)
-            if dist < best_dist:
-                best_dist = dist
-                best_match = (area, gx, gz)
-        if best_match and best_dist < 10:
-            pool['area'] = best_match[0]
-            pool['gx'] = best_match[1]
-            pool['gz'] = best_match[2]
-            pool['resolved'] = True
-            resolved_count += 1
-
-    # For dungeon pools, set gx from block
-    for pool in pools:
-        if pool['area'] > 0 and pool['area'] not in (60, 61) and pool['block'] > 0:
-            pool['gx'] = pool['block']
-
-    still_unresolved = [p for p in pools if not p['resolved']]
-    print(f"  Resolved {resolved_count} overworld pools via MSB, {len(still_unresolved)} unresolved")
-    for p in still_unresolved:
-        print(f"    row={p['rid']} map_ref={p['map_ref']} pos=({p['x']},{p['z']})")
-
-    # Step 4: Deduplicate pools at near-identical positions.
-    # SignPuddleParam has separate rows per matchAreaId (e.g. 670105 + 670410
-    # for the same physical pool in different game contexts). Keep the first.
-    resolved = [p for p in pools if p['resolved']]
     deduped = []
-    for pool in resolved:
-        is_dupe = any(
-            pool['area'] == q['area'] and pool['gx'] == q['gx'] and pool['gz'] == q['gz']
-            and abs(pool['x'] - q['x']) < 3 and abs(pool['z'] - q['z']) < 3
-            for q in deduped
-        )
-        if is_dupe: continue
-        deduped.append(pool)
-    dropped = len(resolved) - len(deduped)
-    if dropped:
-        print(f"  Deduplicated {dropped} overlapping pool(s)")
+    for p in sorted(pools, key=lambda q: min(q['flags'])):  # row order as before: by pool id
+        area, x, z = p['key']
+        ex, ey, ez = p['pos']
+        fl = sorted(p['flags'])
+        deduped.append({'rid': fl[0], 'extra': fl[1:2], 'area': area, 'gx': x, 'gz': z,
+                        'x': round(ex, 3), 'y': round(ey, 3), 'z': round(ez, 3)})
+        if len(fl) > 2:
+            print(f"    WARNING: pool {fl} has more ids than disable slots - hides on {fl[:2]} only")
 
     # Step 5: Generate rows
     sink = rowsink.RowSink()
@@ -206,10 +155,12 @@ def main():
         if pool['y'] != 0:
             fields['posY'] = pool['y']
         fields['posZ'] = pool['z']
-        # Use SignPuddleParam row ID (670XXX) as activation flag - EMEVD sets these
+        # The pool id of the map's SignPool event is the flag the game sets when the effigy is activated
         # textDisableFlagId1 hides text when pool activated → engine hides icon without text
         if pool['rid'] > 0:
             fields['textDisableFlagId1'] = pool['rid']
+        if pool.get('extra'):
+            fields['textDisableFlagId3'] = pool['extra'][0]   # the same effigy's id in the other tile version
         fields['textId1'] = 900301690
         map_code = f'm{pool["area"]:02d}_{pool["gx"]:02d}_{pool["gz"]:02d}_00'
         loc_id = resolve_location_id_at(map_code, pool["x"], pool.get("y", 0.0), pool["z"])

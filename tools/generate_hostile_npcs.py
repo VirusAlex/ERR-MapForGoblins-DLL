@@ -257,6 +257,31 @@ def main():
                 'defeatFlag': defeat_flag, 'partName': part_name,
             })
 
+    # NPC sessions (npc_invasions.py): the fights the player starts at a sign - a red one to invade an
+    # NPC, a gold one to help an NPC against others. One marker per fight, on the sign, named by whom
+    # the fight is against, shown only while the sign is offered and gone once the fight is won (or the
+    # chance is lost). The characters of those fights are that marker - their own placements (Varre,
+    # Sellen, Millicent's sisters... stand in the MSB as invaders too, often in the host's world only)
+    # are not repeated.
+    import npc_invasions
+    invasions = npc_invasions.find(lambda npc: int(npc_info.get(npc, (None, 0))[1] or 0))
+    fighters = {f for inv in invasions for f in inv['fighters']}
+    before = len(records)
+    records = [r for r in records if r['entity'] not in fighters]
+    for inv in invasions:
+        area, gx, gz = map_to_area(inv['map'])
+        others = [f for f in inv['completion'][1:] + inv['done_flags']]
+        records.append({
+            'entity': 0, 'npc': 0, 'nameId': inv['name_id'],
+            'map': inv['map'], 'area': area, 'gx': gx, 'gz': gz,
+            'x': inv['x'], 'y': inv['y'], 'z': inv['z'], 'model': '',
+            'defeatFlag': inv['completion'][0], 'extraFlag': others[0] if others else 0,
+            'showFlags': inv['show_flags'], 'partName': f"sign {inv['sign']}", 'session': True,
+        })
+        print(f"  NPC session {inv['event']} ({inv['map']}): sign {inv['sign']}, shown while {inv['show_flags'] or 'always'}, "
+              f"done on {inv['completion'] + inv['done_flags']}, against {inv['fighters']}")
+    print(f'  {len(invasions)} NPC session(s); {before - len(records) + len(invasions)} invader placement(s) folded into them')
+
     # Dedup per (tile, rounded_coords) and per (tile, entity) - multiple invader variants
     # stacked at the same EMEVD trigger spot would otherwise produce overlapping markers.
     # Keep the first (which is usually the canonical placement).
@@ -283,13 +308,15 @@ def main():
     records.sort(key=lambda r: (r['area'], r['gx'], r['gz'], r['x'], r['z']))
 
     sink = rowsink.RowSink()
+    slot_meta = {}   # row -> its show-while rule (generate_data reads it from the _slots side file)
     row_id = __import__("row_id_registry").base("World - Hostile NPC")  # z-order slot; see row_id_registry
     named = 0
     flagged = 0
     unnamed_ids = set()  # NpcParam.nameId values no NpcName FMG resolves (generic word used)
     for r in records:
         disp = get_disp_mask(r['area'])
-        fields = {'iconId': __import__("icon_registry").iconid("hostile_npc"), disp: 1,
+        # A session's sign has its own icon (red / gold split), so it does not read as the NPC standing there.
+        fields = {'iconId': __import__("icon_registry").iconid("npc_session" if r.get('session') else "hostile_npc"), disp: 1,
                   'areaNo': r['area']}
         if r['area'] in OVERWORLD_AREAS or r['area'] in DLC_AREAS or r['gx'] > 0:
             fields['gridXNo'] = r['gx']
@@ -330,10 +357,22 @@ def main():
         if r['defeatFlag'] > 0:
             fields['clearedEventFlagId'] = r['defeatFlag']
             flagged += 1
+        # An invasion's other way to be gone (Leda's: 20012149) - the DLL hides on any disable flag.
+        if r.get('extraFlag'):
+            fields['textDisableFlagId3'] = r['extraFlag']
 
         fields['selectMinZoomStep'] = 1
         sink.add(row_id, fields)
+        # Shown only while the sign is offered: a show condition (all its "IfEventFlag ON" flags), the
+        # mechanism a dialogue reward uses - not the world-state rule, which the tile may hold already
+        # (the Leyndell sign, m11_00: shown while flag 300 is OFF).
+        if r.get('showFlags'):
+            slot_meta[str(row_id)] = {'geom_slot': -32768, 'name_suffix': -1,
+                                      'cond': [[[f, True] for f in r['showFlags']]]}
         row_id += 1
+
+    with open(OUT_DIR / 'World - Hostile NPC_slots.json', 'w', encoding='utf-8') as f:
+        json.dump(slot_meta, f, indent=1)
 
     out = sink.write(OUT_DIR / 'World - Hostile NPC.rows')
     print(f'Written {len(records)} hostile NPC markers ({named} with name, {flagged} with defeat flag) to {out.name}')

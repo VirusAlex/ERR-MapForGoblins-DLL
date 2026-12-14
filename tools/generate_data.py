@@ -178,6 +178,10 @@ def parse_row_files(rows_dir):
     return entries
 
 
+NO_GEOM_SLOT = -32768   # generated::kNoGeomSlot: geom_slot of a row with no part to track (InstanceID - 9000
+                        # can be negative, so -1 is a real slot)
+
+
 def load_piece_metadata(rows_dir):
     """Load geom_slot and name_suffix from *_slots.json files.
     Returns dict: row_id (int) -> {geom_slot: int, name_suffix: int}."""
@@ -269,6 +273,7 @@ def build_map_records(entries, geom_slots=None, state_rules=None):
         by_tile[(area, gx, gz)] = (flag, show)
     state_hits = defaultdict(int)
     variant_hits = defaultdict(int)
+    own_conds = 0
 
     lot_linkage = _load_lot_linkage()
     talk_conds = _load_talk_conditions()
@@ -289,7 +294,7 @@ def build_map_records(entries, geom_slots=None, state_rules=None):
                                 else int(float(raw_value)))
 
         meta = geom_slots.get(row_id, {})
-        slot = meta.get('geom_slot', -1) if isinstance(meta, dict) else meta
+        slot = meta.get('geom_slot', NO_GEOM_SLOT) if isinstance(meta, dict) else meta
         suffix = meta.get('name_suffix', -1) if isinstance(meta, dict) else -1
         obj_name = meta.get('object_name', '') if isinstance(meta, dict) else ''
         lot_id, lot_type, lot_aggregate = lot_linkage.get(row_id, (0, 0, 0))
@@ -328,9 +333,18 @@ def build_map_records(entries, geom_slots=None, state_rules=None):
             "state_flag": state_flag, "state_show": state_show,
         })
         tc = talk_conds.get(row_id)
+        # A show condition its generator baked for this one marker (npc_invasions.py: an NPC session is
+        # shown only while its sign is offered) - the dialogue rewards' mechanism, applied on top of the
+        # tile's world-state rule.
+        own_cond = meta.get('cond') if isinstance(meta, dict) else None
+        if tc and own_cond:
+            raise ValueError(f"row {row_id}: a dialogue reward's condition and its own show condition at once")
         if tc:
             records[-1]["cond"] = tc["cond"]
             records[-1]["cond_secondary"] = bool(tc.get("secondary"))
+        elif own_cond:
+            records[-1]["cond"] = own_cond
+            own_conds += 1
 
     # One line per rule, so a bake says how many markers each state rule governs - and a rule that
     # matched nothing (a profile without that tile) is visible instead of silently inert.
@@ -339,7 +353,7 @@ def build_map_records(entries, geom_slots=None, state_rules=None):
         when = "ON" if show == mapblob.STATE_SHOW["while_on"] else "OFF"
         print(f"  world state: {tile} shown while flag {flag} is {when}: {n} markers"
               + ("  (WARNING: no marker on this tile)" if n == 0 else ""))
-    n_cond = sum(1 for r in records if r.get("cond"))
+    n_cond = sum(1 for r in records if r.get("cond")) - own_conds
     if talk_conds:
         print(f"  dialogue rewards: {n_cond} markers shown by their NPC's condition"
               + (f"  (WARNING: {len(talk_conds) - n_cond} conditions matched no row)"

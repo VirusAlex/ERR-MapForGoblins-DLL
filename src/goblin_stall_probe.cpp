@@ -617,6 +617,51 @@ namespace
         return removed;
     }
 
+    // Does this timeline snapshot still hold a place-new record (type 0 at rec+0x70) of the
+    // ENGINE's? If so, no batch may be built in it.
+    //
+    // The materialization driver applies EVERY record of the snapshot to the sprite at ctx+0x58,
+    // not just ours. In a pulse that arrives in the middle of the engine's own multi-frame
+    // GotoFrame of a native pin, that turns the engine's pending records into real children
+    // early - and RemoveObject2::Execute (2.2.0 exe+0x11BD990, 2.7.2 exe+0x11C1370) treats a
+    // type-0 record at its depth as "never shown": it drops the record and adds no remove. So a
+    // child we materialized early is never taken away again.
+    //
+    // That is the Roundtable Hold's red line (Nexus reports 2026-10-29 and 2026-11-27, since
+    // 2.1.5). Sprite 171 frame 2 places the forbidden slash (character 170) at depth 2 and frame 3
+    // removes it; a pin going to frame 48 (Roundtable Hold) replays frames 2..47 into one
+    // snapshot. The batch built at frame 3's first RM2 pulse made the slash a real child, frame
+    // 3's RM2 d2 then cancelled only the record, and frame 48 itself never touches depth 2.
+    // Frames 50 / 91 / 103 clear depth 2 in their own tags, which is why only icons 4..48 could
+    // ever show it, and only the pins whose gotos happened to host a batch did.
+    //
+    // A pulse right after an RM2 that cancelled the previous frame's place holds remove records
+    // only, so most pulses stay usable; the one after a frame that placed depth 2 is skipped.
+    // An unreadable or implausible list counts as "holds one": skipping a pulse costs nothing.
+    bool v3_ctx_has_engine_place(uintptr_t ctx)
+    {
+        __try
+        {
+            const auto *arr = *reinterpret_cast<const uintptr_t *const *>(ctx + 0x28);
+            const int64_t n = *reinterpret_cast<const int64_t *>(ctx + 0x30);
+            if (n <= 0)
+                return false;
+            if (!arr || n > 4096)
+                return true;
+            for (int64_t i = 0; i < n; ++i)
+            {
+                const uintptr_t rec = arr[i];
+                if (!rec || *reinterpret_cast<const uint8_t *>(rec + 0x70) == 0)
+                    return true;
+            }
+            return false;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return true;
+        }
+    }
+
     uint32_t v3_guarded_materialize(void *ctx, uintptr_t sprite)
     {
         __try
@@ -822,6 +867,8 @@ namespace
     std::atomic<uint32_t> g_v3_consume_busy{0};    // !seeded or re-entered while in_factory
     std::atomic<uint32_t> g_v3_consume_hbwait{0};  // budget 0 but the map heartbeat is fresh:
                                                    // bounced to wait for the tick refill
+    std::atomic<uint32_t> g_v3_consume_engplace{0}; // the snapshot held an engine place-new record
+                                                    // (see v3_ctx_has_engine_place): left alone
 
     void v3_pulse_counters_reset()
     {
@@ -832,6 +879,7 @@ namespace
         g_v3_consume_nosprite.store(0, std::memory_order_relaxed);
         g_v3_consume_busy.store(0, std::memory_order_relaxed);
         g_v3_consume_hbwait.store(0, std::memory_order_relaxed);
+        g_v3_consume_engplace.store(0, std::memory_order_relaxed);
     }
     // g_v3_custom_child, g_v3_visual_state, V3VisualSnapshot and its publish flag lived here.
 
@@ -4440,7 +4488,8 @@ namespace
                          // budget_regranted is NOT a block: it counts the pulses that arrived with
                          // an empty batch and were handed a fresh one. Reading it as a gate cost a
                          // whole diagnostic pass once.
-                         "blocked(driver/sprite/busy/hbwait)={}/{}/{}/{} budget_regranted={}",
+                         "blocked(driver/sprite/busy/hbwait/engplace)={}/{}/{}/{}/{} "
+                         "budget_regranted={}",
                          g_v3_native.pending.size() - g_v3_native.pending_index,
                          goblin::gfx_probe::icons_injected(),
                          // The engine's phase byte, not map_dialog(): this field is read as
@@ -4454,6 +4503,7 @@ namespace
                          g_v3_consume_nosprite.load(std::memory_order_relaxed),
                          g_v3_consume_busy.load(std::memory_order_relaxed),
                          g_v3_consume_hbwait.load(std::memory_order_relaxed),
+                         g_v3_consume_engplace.load(std::memory_order_relaxed),
                          g_v3_consume_nobudget.load(std::memory_order_relaxed));
             g_v3_native.pending_index = g_v3_native.pending.size();
         }
@@ -9719,6 +9769,15 @@ namespace
             (live_movie != 0 && target_movie != live_movie))
         {
             v3_drop_dead_anchor("factory pulse", g_v3_native.parent);
+            return;
+        }
+        // Not in a snapshot that still carries an engine place-new record: the driver below would
+        // apply it to the pin early and the engine's own RM2 would then cancel only the record
+        // (v3_ctx_has_engine_place). The generator is made through the same pipeline, so this
+        // comes first. pending_index is untouched; the next pulse takes the batch.
+        if (v3_ctx_has_engine_place(reinterpret_cast<uintptr_t>(live_ctx)))
+        {
+            g_v3_consume_engplace.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         if (!g_v3_native.pump_tried && goblin::variants::kFramePump && g_v3_goto_frame &&

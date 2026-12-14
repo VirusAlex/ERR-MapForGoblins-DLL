@@ -15,6 +15,7 @@ from collections import defaultdict, Counter
 import config
 import rowsink
 import relocating_spawns
+from alt_sources import alt_source_flag
 from marker_common import (DATA_DIR, OUT_DIR, UNDERGROUND_AREAS, DLC_AREAS,
                              OVERWORLD_AREAS, VALID_LOCATION_IDS, resolve_location_id,
                              resolve_location_id_at, get_disp_mask, is_dlc_plane)
@@ -1158,11 +1159,23 @@ def write_rows(records, filepath, icon_id, start_id, lot_linkage=None):
                 if sw:
                     fields[f'{s_field}{next_text_slot}'] = s_flag
 
+        # A one-of item the player can also get elsewhere (alt_sources.py, checked against the
+        # regulation): hide once it was had there. A free slot without a text line - the DLL hides a
+        # native marker on ANY disable flag, and the live-loot rewrite only touches slots with text.
+        alt_flag = alt_source_flag(rec.get('itemLotId', 0))
+        if alt_flag:
+            free = next((k for k in (3, 2) if f'textId{k}' not in fields
+                         and f'textDisableFlagId{k}' not in fields), 0)
+            if free:
+                fields[f'textDisableFlagId{free}'] = alt_flag
+                print(f"  [alt-source] lot {rec.get('itemLotId')} also hides on flag {alt_flag}")
+            else:
+                print(f"  [alt-source] WARNING: lot {rec.get('itemLotId')} has no free disable slot")
         fields['selectMinZoomStep'] = 1
         # A relocating boss's flee-spawn carries the same lot as its kill-spawn, so this marker
         # would promise loot that cannot be picked up there. The row id is still consumed, so
         # every other marker keeps the id it has always had.
-        if not relocating_spawns.duplicate_drop(fields):
+        if not relocating_spawns.duplicate_drop(rec):
             sink.add(row_id, fields)
 
         row_id += 1
@@ -1408,7 +1421,7 @@ def main():
 
         # A boss that flees this arena is not dead here: its marker must clear on the FLEE flag, or
         # it keeps showing a boss that has already gone.
-        spawn = relocating_spawns.boss_marker_for(fields)
+        spawn = relocating_spawns.boss_marker_for(rec)
         if spawn:
             fields['clearedEventFlagId'] = spawn['flag']
             fields['textDisableFlagId1'] = spawn['flag']

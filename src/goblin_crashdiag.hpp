@@ -25,6 +25,10 @@
 #include <cstdint>
 #include <string>
 
+// windows.h types, named here without pulling the header in.
+struct _EXCEPTION_RECORD;
+struct _CONTEXT;
+
 namespace goblin::crashdiag
 {
     // ── live state, read by the crash writer ────────────────────────────────────────────────────
@@ -82,6 +86,29 @@ namespace goblin::crashdiag
     // instead of being duplicated there. Raw bytes, appended verbatim.
     using RawSink = void (*)(const char *, int);
     void set_raw_sink(RawSink sink);
+
+    // ── what surrounds a fault ──────────────────────────────────────────────────────────────────
+    // Two Proton reports on exe 2.2.0 (2026-11-29 under ME2, 2026-12-01 under me3) died the same
+    // way in two different allocators: a 64-bit address stored inside the allocator's own
+    // bookkeeping had its upper half zeroed, and the next allocation or release walked into it.
+    // The records named the victim and nothing else - the bytes around it, which are what would
+    // say whose object sat next to it, were never written anywhere, and a Proton player has no
+    // minidump (dbghelp faults under Wine, `[dump] rc=4`).
+    //
+    // write_neighbourhood() appends that context to a record: for an address that fits in 32 bits,
+    // the address it most likely was (upper half taken from a register that shares its lower half)
+    // and the memory there; for a fault inside the game's own heap release routine, the block
+    // header decoded and the block in front of it; and 0x80 bytes around every register that leads
+    // into heap or module data. Every qword that is a class's table in eldenring.exe, or leads to
+    // an object starting with one, is named from the game's RTTI. Once per fault, heap-free, every
+    // read checked and guarded, so it can run inside the vectored handler on a fault the game
+    // later handles.
+    //
+    // resolve_heap_release_range() finds that routine (a 2.2.0..2.7.x-stable signature) and must
+    // run on an ordinary thread after modutils::initialize; without it only the routine-specific
+    // decode is missing.
+    void resolve_heap_release_range();
+    void write_neighbourhood(const ::_EXCEPTION_RECORD *rec, const ::_CONTEXT *ctx);
 
     // ── probe 1: does anything accumulate? ──────────────────────────────────────────────────────
     // Commit charge and working set for this process; `tag` names the moment ("open" / "close").

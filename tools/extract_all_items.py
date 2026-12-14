@@ -33,6 +33,7 @@ ERR_ADDITIONAL_ENEMIES_GROUP = 749635500
 # Dialogue-reward fields a record carries from extract_talk_rewards.py through to generate_loot.
 TALK_KEYS = ('talkCond', 'talkSecondary')
 from emevd_broken import is_spawn_broken, report as report_broken_spawns
+from dormant_enemies import is_dormant, report as report_dormant
 
 UNDERGROUND_AREAS = {12}
 DLC_AREAS = {20, 21, 22, 25, 28, 40, 41, 42, 43, 61}
@@ -555,6 +556,11 @@ def main():
             # them, so their drops never trigger and any map marker is phantom.
             if int(getattr(p, 'GameEditionDisable', 0) or 0) == 1:
                 continue
+            # A dungeon enemy with no collision that its map parks in a special standby never wakes
+            # (dormant_enemies.py), so its drop can never be had. Read off the data, so it lifts by
+            # itself the day the placement gets a collision.
+            if is_dormant(map_info['map'], p):
+                continue
             # ERR's optional "Additional Enemies" (Reforged Settings): extra copies of a tile's
             # enemies, all in entity group ERR_ADDITIONAL_ENEMIES_GROUP (parts *_97xx). They exist
             # only with the setting on, and they carry the ORIGINAL enemy's lot and flag - so the
@@ -597,6 +603,7 @@ def main():
 
     print(f'  Found {len(treasures)} placements ({msb_errors} MSB errors, '
           f'{skipped_additional} optional ERR Additional Enemies skipped)')
+    report_dormant('    ')
     enemy_count = sum(1 for t in treasures if t.get('source') == 'enemy')
     print(f'    ({len(treasures) - enemy_count} treasures + {enemy_count} enemy drops)')
 

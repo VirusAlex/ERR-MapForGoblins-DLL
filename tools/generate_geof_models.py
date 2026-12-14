@@ -5,8 +5,9 @@ In ERR's MSBs some gather parts keep their vanilla NAME but reference a differen
 The game instantiates by model, so GeomFlagSaveDataManager records picks under the ACTUAL
 model's hash. Collected-tracking that buckets GEOF slots by the part-NAME prefix misses
 those entries and the icon stays visible while the tile is unloaded (visible-after-restart
-bug). This table maps marker row_id -> actual model id for every row where they differ
-(247 nodes: 753->860/771, 760->660/661, 720->710, 651->770, ...).
+bug). This table maps marker row_id -> actual model id for every row whose part name does not
+give its model: ERR's substitutions (753->860/771, 760->660/661, 720->710, 651->770, ...) and
+parts an overhaul named its own way (Convergence's "Plant_0003").
 
 Reads the packed map table (row_id + object_name + tile) and all_gathering_nodes_final.json
 ((map, name) -> model). Must run AFTER generate_data.
@@ -24,24 +25,32 @@ os.makedirs(GEN, exist_ok=True)
 def model_id(model):  # "AEG463_860" -> 10463860 (= GEOF model hash)
     return 10000000 + int(model[3:6]) * 1000 + int(model[7:10])
 
+# (area, x, z, part name) -> model, over every version of the tile (_00 / _10): the marker row knows its
+# tile, not which version its part came from.
 nodes = {}
 for n in json.load(open(os.path.join(D, "all_gathering_nodes_final.json"), encoding="utf-8")):
-    nodes[(n["map"], n["name"].split(" {")[0])] = n["model"]  # strip ' {N}' dup decoration
+    parts = n["map"].split("_")
+    if len(parts) < 4:
+        continue
+    key = (int(parts[0][1:]), int(parts[1]), int(parts[2]), n["name"].split(" {")[0])  # strip ' {N}' dup decoration
+    nodes.setdefault(key, n["model"])
 
 import mapblob
-GATHER_PART = re.compile(r"AEG\d{3}_\d{3}_\d{4}$")
+MODEL_PREFIX = re.compile(r"AEG\d{3}_\d{3}")
 rows = []
 for e in mapblob.read_cpp(os.path.join(GEN, "goblin_map_blob_data.cpp")):
     name = e["object_name"]
-    if not name or not GATHER_PART.match(name):
+    if not name:
         continue
     f = e["fields"]
-    mapname = (f"m{f.get('areaNo', 0):02d}_{f.get('gridXNo', 0):02d}_"
-               f"{f.get('gridZNo', 0):02d}_00")
-    model = nodes.get((mapname, name))
+    model = nodes.get((int(f.get("areaNo", 0)), int(f.get("gridXNo", 0)), int(f.get("gridZNo", 0)), name))
     if not model:
         continue
-    if model != name.rsplit("_", 1)[0]:
+    # What the DLL reads off the name (prefix_from_object_name: everything before the last '_'). An
+    # override is needed wherever that is not the model: ERR's substitutions, and every part an
+    # overhaul named its own way (Convergence's "Plant_0003", "Fundi FixAEG099_760_9002").
+    name_prefix = name.rsplit("_", 1)[0] if "_" in name[1:] else ""
+    if not MODEL_PREFIX.fullmatch(name_prefix) or model != name_prefix:
         rows.append((e["row_id"], model_id(model), name, model))
 rows.sort()
 

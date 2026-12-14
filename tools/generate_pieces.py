@@ -57,11 +57,14 @@ def emit_rows(items, item_name, text_id, icon_id, start_row_id, output_file, eve
     # version's rule (generate_data, StateShow OnlyWhile*). Spots in both keep one marker (dedup below):
     # the twins share asset name and InstanceID, and the DLL reads the standing version's records.
     variant_only = world_variants.single_variant_tags(items)
-    # Deduplicate: skip _10 variants (post-event duplicates)
+    # Deduplicate: the same asset (name) of the same tile at the same spot - its _10 copy, or a duplicate-
+    # named copy (' [2]'). Tile and name are part of the key: open-world coordinates are tile-local, and
+    # another asset at the same spot of the other version is a different piece (world_variants.py).
     seen_coords = set()
     unique_items = []
     for item in items:
-        key = (round(item['x'], 1), round(item['z'], 1), item['map'].split('_')[0])
+        key = (round(item['x'], 1), round(item['z'], 1), tuple(item['map'].split('_')[:3]),
+               world_variants._base(item.get('name', '')))
         if key not in seen_coords:
             seen_coords.add(key)
             unique_items.append(item)
@@ -144,9 +147,9 @@ def emit_rows(items, item_name, text_id, icon_id, start_row_id, output_file, eve
             next_text_slot += 1
 
         fields['selectMinZoomStep'] = 1
-        # Same rule as the loot generator: a piece that names a relocating boss and stands on its
-        # flee-spawn is that boss's drop, and it cannot be picked up there.
-        if not relocating_spawns.duplicate_drop(fields):
+        # Same rule as the loot generator: a piece dropped by a relocating boss's flee-spawn part
+        # cannot be picked up there.
+        if not relocating_spawns.duplicate_piece(item):
             sink.add(row_id, fields)
 
         row_id += 1
@@ -167,7 +170,9 @@ def emit_rows(items, item_name, text_id, icon_id, start_row_id, output_file, eve
         parts = name.rsplit('_', 1)
         suffix = int(parts[-1]) if len(parts) == 2 and parts[-1].isdigit() else -1
         slot_map[row_id2] = {
-            'geom_slot': (iid - 9000) if iid >= 9000 else -1,
+            # The part's InstanceID - 9000: the game's collected-state key with the model (any value,
+            # negative too; -32768 = generated::kNoGeomSlot, no part to track).
+            'geom_slot': (iid - 9000) if iid >= 0 and -32767 <= iid - 9000 <= 32767 else -32768,
             'name_suffix': suffix,
             'object_name': name,
             # MSB-true position of the piece asset. A refinement pass may move the DISPLAY

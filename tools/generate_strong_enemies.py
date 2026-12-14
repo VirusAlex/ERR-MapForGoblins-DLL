@@ -25,6 +25,7 @@ from collections import Counter
 import config
 import rowsink
 import generate_hostile_npcs as H   # pythonnet/SoulsFormats readers, invader team filter
+from dormant_enemies import is_dormant, report as report_dormant
 from marker_common import (OUT_DIR, OVERWORLD_AREAS, DLC_AREAS, get_disp_mask,
                              resolve_location_id_at, remap_placeholder_xz)
 import SoulsFormats
@@ -101,7 +102,7 @@ def placements(wanted, dummies=None):
             out.setdefault((stem, eid), {
                 'stem': stem, 'part': str(e.Name), 'model': str(e.ModelName),
                 'npc': int(e.NPCParamID), 'x': float(e.Position.X), 'y': float(e.Position.Y),
-                'z': float(e.Position.Z)})
+                'z': float(e.Position.Z), 'dormant': is_dormant(stem, e)})
     return out
 
 
@@ -149,6 +150,9 @@ def main():
             continue
         if not flag:
             skipped['no kill flag (X0 = 0)'] += 1
+            continue
+        if p['dormant']:
+            skipped['never wakes: no collision, parked in a special standby (dormant_enemies.py)'] += 1
             continue
         team, name_id = npcs.get(p['npc'], (None, 0))
         if team in H.INVADER_TEAM_TYPES and name_id > 0:
@@ -202,6 +206,7 @@ def main():
           f'({sum(r["named"] for r in records)} named, {sum(1 for r in records if not r["label"])} unlabeled)')
     for why, n in skipped.most_common():
         print(f'  skipped {n}: {why}')
+    report_dormant('    ')
     print('  by model:', ', '.join(f'{m} x{n}' for m, n in models.most_common(12)))
     print(f'Written {out.name}')
 

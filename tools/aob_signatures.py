@@ -840,6 +840,18 @@ SIGNATURES = [
                 "settings-root placement can Execute against it. Contains a build-specific rel32 (E8 "
                 "wildcarded). Non-critical: a miss disables the Task-4 experiment only.",
     },
+    {
+        "name": "heap_release_routine",
+        "pattern": "48 85 D2 0F 84 ?? ?? ?? ?? 48 89 74 24 20 57 48 83 EC 20 48 89 5C 24 30 48 8B FA "
+                   "48 89 6C 24 38 48 8D 5A F0 48 8B 6B 08 48 8B F1",
+        "slot": None,
+        "critical": False,
+        "refs": ["goblin_crashdiag.cpp"],
+        "note": "The game's DLRobustHeap release routine (2.2.0 exe+0x1F1AC70, 1.16 "
+                "exe+0x1F1B4D0, 2.7.2 exe+0x1F1EA30). Read-only: the crash writer only compares the "
+                "faulting address against its range to decode the block header. Non-critical: a "
+                "miss drops that decode, nothing else.",
+    },
 ]
 
 

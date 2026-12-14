@@ -2,6 +2,7 @@
 
 #include "goblin_config.hpp"
 #include "goblin_safemem.hpp" // validate-then-read for the survivor walk
+#include "modutils.hpp"       // the heap release routine's signature, resolved once at init
 #include "version.h"          // PROJECT_VERSION / BUILD_NAME / GIT_HASH, for format_env
 
 #include <spdlog/spdlog.h>
@@ -51,6 +52,9 @@ namespace
     std::atomic<uint64_t> g_game_ver{0};
     std::atomic<uint32_t> g_game_img{0};
     std::atomic<uint32_t> g_game_ts{0};
+    // The exe's mapped range, for naming classes from its RTTI inside the crash writer.
+    std::atomic<uintptr_t> g_exe_lo{0};
+    std::atomic<uintptr_t> g_exe_hi{0};
 
     // ── probe 1 plumbing ────────────────────────────────────────────────────────────────────────
     // PROCESS_MEMORY_COUNTERS_EX without pulling in psapi.h, and resolved dynamically so the
@@ -232,6 +236,9 @@ void goblin::crashdiag::resolve_game_build()
         {
             g_game_img.store(nt->OptionalHeader.SizeOfImage, std::memory_order_relaxed);
             g_game_ts.store(nt->FileHeader.TimeDateStamp, std::memory_order_relaxed);
+            g_exe_lo.store(reinterpret_cast<uintptr_t>(exe), std::memory_order_relaxed);
+            g_exe_hi.store(reinterpret_cast<uintptr_t>(exe) + nt->OptionalHeader.SizeOfImage,
+                           std::memory_order_relaxed);
         }
     }
 
@@ -853,4 +860,464 @@ std::string goblin::crashdiag::fault_report()
     }
     return "first-chance faults raised by our own reads: " + std::to_string(n) +
            (where.empty() ? std::string() : " (" + where + ")");
+}
+
+// ── what surrounds a fault ──────────────────────────────────────────────────────────────────────────
+// Everything below runs inside the exception handlers: no heap, no CRT allocation, no lock of ours.
+// Every read is VirtualQuery first and a guarded copy second, so a dead address costs a
+// "(not readable)" line, never a second fault - and the whole writer sits under one more guard, so a
+// first-chance fault the game goes on to handle can never be turned into a crash by this.
+namespace
+{
+    std::atomic<uintptr_t> g_release_lo{0}; // the game's heap release routine, [lo, hi)
+    std::atomic<uintptr_t> g_release_hi{0};
+
+    constexpr uint64_t kUserLo = 0x10000;
+    constexpr uint64_t kUserHi = 0x7FFFFFFEFFFFull;
+
+    bool nb_readable(uintptr_t p, size_t n)
+    {
+        if (p < kUserLo || p > kUserHi || n == 0 || p + n > kUserHi)
+            return false;
+        const uintptr_t end = p + n;
+        uintptr_t a = p;
+        while (a < end)
+        {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (VirtualQuery(reinterpret_cast<LPCVOID>(a), &mbi, sizeof(mbi)) != sizeof(mbi))
+                return false;
+            if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+                !(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                                 PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+                return false;
+            a = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        }
+        return true;
+    }
+
+    bool nb_copy(void *dst, uintptr_t src, size_t n)
+    {
+        __try
+        {
+            memcpy(dst, reinterpret_cast<const void *>(src), n);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    bool nb_read(uintptr_t p, void *out, size_t n)
+    {
+        return nb_readable(p, n) && nb_copy(out, p, n);
+    }
+
+    // The class whose table `vt` is, from eldenring.exe's RTTI: ".?AVFoo@CS@@" comes out "Foo@CS".
+    // 0 unless a complete-object locator in front of it checks out (signature 1, self-RVA equal to
+    // its own offset), which no stray qword passes by accident.
+    int nb_class_of(uintptr_t vt, char *out, int cap)
+    {
+        const uintptr_t lo = g_exe_lo.load(std::memory_order_relaxed);
+        const uintptr_t hi = g_exe_hi.load(std::memory_order_relaxed);
+        if (!lo || cap < 8 || vt < lo + 8 || vt >= hi || (vt & 7))
+            return 0;
+        __try
+        {
+            const uintptr_t col = *reinterpret_cast<const uintptr_t *>(vt - 8);
+            if (col < lo || col + 0x18 > hi || (col & 3))
+                return 0;
+            const auto *c = reinterpret_cast<const uint32_t *>(col);
+            if (c[0] != 1 || c[5] != static_cast<uint32_t>(col - lo))
+                return 0;
+            const uintptr_t td = lo + c[3];
+            if (td + 0x18 > hi)
+                return 0;
+            const char *name = reinterpret_cast<const char *>(td + 0x10);
+            if (name[0] != '.' || name[1] != '?' || name[2] != 'A')
+                return 0;
+            int n = 0;
+            for (int i = 4; i < 4 + 200 && name[i] && n < cap - 1; ++i)
+            {
+                if (name[i] < 0x20 || name[i] > 0x7E)
+                    return 0;
+                out[n++] = name[i];
+            }
+            if (n >= 2 && out[n - 1] == '@' && out[n - 2] == '@')
+                n -= 2;
+            out[n] = 0;
+            return n;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 0;
+        }
+    }
+
+    // "=Foo@CS" when v IS that class's table (the qword starts such an object), "->Foo@CS" when v
+    // leads to an object that starts with one. 0 when it is neither.
+    int nb_name_value(uint64_t v, char *out, int cap)
+    {
+        int n = nb_class_of(static_cast<uintptr_t>(v), out + 1, cap - 1);
+        if (n)
+        {
+            out[0] = '=';
+            return n + 1;
+        }
+        if (v < kUserLo || v > kUserHi || (v & 7))
+            return 0;
+        uint64_t first = 0;
+        if (!nb_read(static_cast<uintptr_t>(v), &first, sizeof(first)))
+            return 0;
+        n = nb_class_of(static_cast<uintptr_t>(first), out + 2, cap - 2);
+        if (!n)
+            return 0;
+        out[0] = '-';
+        out[1] = '>';
+        return n + 2;
+    }
+
+    void nb_out(const char *buf, int len)
+    {
+        if (g_raw_sink && len > 0)
+            g_raw_sink(buf, len);
+    }
+
+    void nb_text(const char *s)
+    {
+        nb_out(s, lstrlenA(s));
+    }
+
+    int nb_hex16(char *buf, uint64_t v)
+    {
+        static const char digits[] = "0123456789ABCDEF";
+        for (int i = 15; i >= 0; --i)
+        {
+            buf[i] = digits[v & 0xF];
+            v >>= 4;
+        }
+        return 16;
+    }
+
+    // "+0x18" / "-0x40"
+    int nb_off(char *buf, int64_t off)
+    {
+        buf[0] = off < 0 ? '-' : '+';
+        return 1 + hex64(buf + 1, static_cast<uint64_t>(off < 0 ? -off : off));
+    }
+
+    // 32 bytes a line: four qwords, then the same bytes read as UTF-16 - the game's strings are
+    // wide, so a label lying in the block reads as text there. Under the lines, every qword that
+    // names a class, by its offset from `center`.
+    void nb_dump(uintptr_t center, uint32_t before, uint32_t after)
+    {
+        char line[256];
+        char notes[1024];
+        int nl = 0;
+        const uintptr_t start = (center - before) & ~static_cast<uintptr_t>(7);
+        const uintptr_t end = center + after;
+        for (uintptr_t a = start; a < end; a += 32)
+        {
+            int len = wsprintfA(line, "      ");
+            len += nb_off(line + len, static_cast<int64_t>(a) - static_cast<int64_t>(center));
+            line[len++] = ' ';
+            uint64_t q[4] = {};
+            if (!nb_read(a, q, sizeof(q)))
+            {
+                len += wsprintfA(line + len, "(not readable)\n");
+                nb_out(line, len);
+                continue;
+            }
+            for (int k = 0; k < 4; ++k)
+            {
+                len += nb_hex16(line + len, q[k]);
+                line[len++] = ' ';
+            }
+            line[len++] = '|';
+            const auto *w = reinterpret_cast<const uint16_t *>(q);
+            for (int k = 0; k < 16; ++k)
+                line[len++] = (w[k] >= 0x20 && w[k] < 0x7F) ? static_cast<char>(w[k]) : '.';
+            line[len++] = '|';
+            line[len++] = '\n';
+            nb_out(line, len);
+            for (int k = 0; k < 4; ++k)
+            {
+                char nm[96];
+                const int n = nb_name_value(q[k], nm, static_cast<int>(sizeof(nm)));
+                if (!n || nl + n + 24 > static_cast<int>(sizeof(notes)) - 2)
+                    continue;
+                notes[nl++] = ' ';
+                nl += nb_off(notes + nl,
+                             static_cast<int64_t>(a + 8 * k) - static_cast<int64_t>(center));
+                for (int i = 0; i < n; ++i)
+                    notes[nl++] = nm[i];
+            }
+        }
+        if (nl)
+        {
+            nb_text("      classes:");
+            notes[nl++] = '\n';
+            nb_out(notes, nl);
+        }
+    }
+
+    struct NbReg
+    {
+        const char *name;
+        uint64_t v;
+    };
+
+    void nb_write_all(const EXCEPTION_RECORD *rec, const CONTEXT *ctx)
+    {
+        char line[512];
+        int len = 0;
+        const NbReg regs[] = {{"rax", ctx->Rax}, {"rcx", ctx->Rcx}, {"rdx", ctx->Rdx},
+                              {"rbx", ctx->Rbx}, {"rsi", ctx->Rsi}, {"rdi", ctx->Rdi},
+                              {"rbp", ctx->Rbp}, {"r8", ctx->R8},   {"r9", ctx->R9},
+                              {"r10", ctx->R10}, {"r11", ctx->R11}, {"r12", ctx->R12},
+                              {"r13", ctx->R13}, {"r14", ctx->R14}, {"r15", ctx->R15}};
+        constexpr int kRegs = static_cast<int>(sizeof(regs) / sizeof(regs[0]));
+        const uintptr_t exe = g_exe_lo.load(std::memory_order_relaxed);
+
+        // Centres already shown, so two registers into the same object print it once.
+        uintptr_t done[32];
+        int nd = 0;
+        auto covered = [&](uintptr_t v) {
+            for (int i = 0; i < nd; ++i)
+                if (v + 0x30 > done[i] && v < done[i] + 0x30)
+                    return true;
+            return false;
+        };
+        auto mark = [&](uintptr_t v) {
+            if (nd < 32)
+                done[nd++] = v;
+        };
+
+        // The faulting thread's stack, which says nothing about heap neighbours.
+        uintptr_t stack_lo = 0, stack_hi = 0;
+        {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (VirtualQuery(reinterpret_cast<LPCVOID>(ctx->Rsp), &mbi, sizeof(mbi)) == sizeof(mbi))
+                stack_lo = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+            stack_hi = reinterpret_cast<uintptr_t>(
+                reinterpret_cast<const NT_TIB *>(NtCurrentTeb())->StackBase);
+        }
+
+        // 1. An address that fits in 32 bits, next to a register that shares its lower half: the
+        //    value it most likely was before its upper half was zeroed. Both 2.2.0 Proton reports
+        //    are this shape (exe+0x1F1AC70 reading [rdi+8], me3's allocator reading its free list).
+        if (rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && rec->NumberParameters >= 2)
+        {
+            const uint64_t a = rec->ExceptionInformation[1];
+            if (a >= kUserLo && a < 0x100000000ull)
+            {
+                const uint32_t a32 = static_cast<uint32_t>(a);
+                for (int r = 0; r < kRegs; ++r)
+                {
+                    const uint64_t hi = regs[r].v >> 32;
+                    if (!hi || hi > 0x7FFF)
+                        continue;
+                    const uint32_t lo32 = static_cast<uint32_t>(regs[r].v);
+                    if ((lo32 > a32 ? lo32 - a32 : a32 - lo32) > 0x1000000u)
+                        continue;
+                    const uintptr_t full = static_cast<uintptr_t>((hi << 32) | a32);
+                    if (covered(full))
+                        continue;
+                    len = wsprintfA(line, "  [near] the address touched fits in 32 bits; with the "
+                                          "upper half of %s it reads ",
+                                    regs[r].name);
+                    len += hex64(line + len, full);
+                    line[len++] = '\n';
+                    nb_out(line, len);
+                    nb_dump(full, 0x80, 0x80);
+                    mark(full);
+                }
+            }
+        }
+
+        // 2. Inside the game's own heap release routine: rbx is the block header there
+        //    ({prev, link|flags}, data at +0x10; bit 0 in use, bit 1 the block in front in use).
+        const uintptr_t rlo = g_release_lo.load(std::memory_order_relaxed);
+        const uintptr_t rhi = g_release_hi.load(std::memory_order_relaxed);
+        // ExceptionAddress, not ctx->Rip: the same value for a real fault, and the one a raised
+        // test record can place inside the routine without unwinding from there.
+        const auto at = reinterpret_cast<uintptr_t>(rec->ExceptionAddress);
+        if (rlo && at >= rlo && at < rhi)
+        {
+            const uintptr_t blk = static_cast<uintptr_t>(ctx->Rbx);
+            uint64_t h[2] = {};
+            len = wsprintfA(line, "  [heap] in the game's heap release routine (exe+");
+            len += hex64(line + len, rlo - exe);
+            len += wsprintfA(line + len, "), block header rbx=");
+            len += hex64(line + len, blk);
+            if (!nb_read(blk, h, sizeof(h)))
+            {
+                len += wsprintfA(line + len, " (not readable)\n");
+                nb_out(line, len);
+            }
+            else
+            {
+                len += wsprintfA(line + len, " link=");
+                len += hex64(line + len, h[1]);
+                len += wsprintfA(line + len, " in-use=%d front-in-use=%d front=",
+                                 static_cast<int>(h[1] & 1), static_cast<int>((h[1] >> 1) & 1));
+                len += hex64(line + len, h[0]);
+                line[len++] = '\n';
+                nb_out(line, len);
+                const uint64_t next = h[1] & ~3ull;
+                if (next >= kUserLo && (next >> 32) == 0)
+                {
+                    const uintptr_t full = static_cast<uintptr_t>(((blk >> 32) << 32) | next);
+                    len = wsprintfA(line, "  [heap] the link's upper half is zero; with the "
+                                          "block's own it reads ");
+                    len += hex64(line + len, full);
+                    line[len++] = '\n';
+                    nb_out(line, len);
+                    if (!covered(full))
+                    {
+                        nb_dump(full, 0x40, 0x40);
+                        mark(full);
+                    }
+                }
+                if (!(h[1] & 2) && h[0] >= kUserLo && h[0] <= kUserHi && !covered(h[0]))
+                {
+                    nb_text("  [heap] the block in front is free; its header and first bytes:\n");
+                    nb_dump(static_cast<uintptr_t>(h[0]), 0x10, 0x70);
+                    mark(static_cast<uintptr_t>(h[0]));
+                }
+                else
+                {
+                    nb_text("  [heap] the block in front is in use; the 0x100 bytes before this "
+                            "header:\n");
+                    nb_dump(blk, 0x100, 0x20);
+                }
+                mark(blk);
+            }
+        }
+
+        // 3. Every register that leads into heap or module data (not code, not read-only data,
+        //    not this thread's stack).
+        bool head = false;
+        int shown = 0;
+        for (int r = 0; r < kRegs && shown < 10; ++r)
+        {
+            const uint64_t v = regs[r].v;
+            if (v < kUserLo || v > kUserHi || covered(static_cast<uintptr_t>(v)) ||
+                (v >= stack_lo && v < stack_hi))
+                continue;
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (VirtualQuery(reinterpret_cast<LPCVOID>(v), &mbi, sizeof(mbi)) != sizeof(mbi) ||
+                mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+                !(mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE)))
+                continue;
+            if (!head)
+            {
+                nb_text("  [near] memory around the registers that lead into heap or module "
+                        "data:\n");
+                head = true;
+            }
+            len = wsprintfA(line, "    %s=", regs[r].name);
+            len += hex64(line + len, v);
+            char nm[96];
+            const int n = nb_name_value(v, nm, static_cast<int>(sizeof(nm)));
+            if (n)
+            {
+                line[len++] = ' ';
+                for (int i = 0; i < n; ++i)
+                    line[len++] = nm[i];
+            }
+            line[len++] = '\n';
+            nb_out(line, len);
+            nb_dump(static_cast<uintptr_t>(v), 0x40, 0x40);
+            mark(static_cast<uintptr_t>(v));
+            ++shown;
+        }
+    }
+
+    void nb_write_guarded(const EXCEPTION_RECORD *rec, const CONTEXT *ctx)
+    {
+        __try
+        {
+            nb_write_all(rec, ctx);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            nb_text("  [near] (stopped: the memory changed while it was being read)\n");
+        }
+    }
+}
+
+void goblin::crashdiag::resolve_heap_release_range()
+{
+    // test rdx,rdx; jz ...; mov [rsp+20],rsi; push rdi; sub rsp,20; mov [rsp+30],rbx; mov rdi,rdx;
+    // mov [rsp+38],rbp; lea rbx,[rdx-10]; mov rbp,[rbx+8]; mov rsi,rcx - the routine's entry,
+    // unique and unchanged from 2.2.0 through 2.7.x.
+    void *f = nullptr;
+    try
+    {
+        f = modutils::scan<void>(
+            {.aob = "48 85 D2 0F 84 ?? ?? ?? ?? 48 89 74 24 20 57 48 83 EC 20 48 89 5C 24 30 48 8B FA "
+                    "48 89 6C 24 38 48 8D 5A F0 48 8B 6B 08 48 8B F1"});
+    }
+    catch (const std::exception &)
+    {
+        f = nullptr;
+    }
+    const uintptr_t exe = g_exe_lo.load(std::memory_order_relaxed);
+    if (!f)
+    {
+        spdlog::info("[crashlog] game heap release routine not found; crash records will not "
+                     "decode its blocks");
+        return;
+    }
+    const auto lo = reinterpret_cast<uintptr_t>(f);
+    // The routine's own unwind entry covers only its 0x13-byte prologue; the body follows as
+    // contiguous CHAININFO fragments (2.2.0: 0x1F1AC70..0x1F1AE3B in seven entries, and the
+    // 2026-11-29 fault at +0x1F1ACF5 sits in the third). So the range is the primary entry plus
+    // every chained fragment that starts exactly where the previous one ended.
+    DWORD64 image = 0;
+    uintptr_t hi = lo + 0x200;
+    if (const PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(lo, &image, nullptr);
+        rf && image + rf->BeginAddress == lo)
+    {
+        hi = static_cast<uintptr_t>(image + rf->EndAddress);
+        for (int i = 0; i < 32; ++i)
+        {
+            DWORD64 img2 = 0;
+            const PRUNTIME_FUNCTION next = RtlLookupFunctionEntry(hi, &img2, nullptr);
+            if (!next || img2 != image || img2 + next->BeginAddress != hi)
+                break;
+            // Low bit set: an indirect entry, i.e. this fragment shares another entry's unwind data.
+            const bool chained =
+                (next->UnwindData & 1) ||
+                ((*reinterpret_cast<const uint8_t *>(image + next->UnwindData) >> 3) &
+                 UNW_FLAG_CHAININFO) != 0;
+            if (!chained)
+                break;
+            hi = static_cast<uintptr_t>(image + next->EndAddress);
+        }
+    }
+    g_release_lo.store(lo, std::memory_order_relaxed);
+    g_release_hi.store(hi, std::memory_order_relaxed);
+    spdlog::info("[crashlog] game heap release routine at exe+0x{:X} (0x{:X} bytes)", lo - exe,
+                 hi - lo);
+}
+
+void goblin::crashdiag::write_neighbourhood(const ::_EXCEPTION_RECORD *rec, const ::_CONTEXT *ctx)
+{
+    if (!g_raw_sink || !rec || !ctx)
+        return;
+    const DWORD code = rec->ExceptionCode;
+    if (code != static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION) && code != 0xC0000374)
+        return;
+    // Once per fault: the vectored record and the unhandled one describe the same moment.
+    static volatile LONG64 s_last = 0;
+    const uint64_t addr = rec->NumberParameters >= 2 ? rec->ExceptionInformation[1] : 0;
+    const LONG64 key = static_cast<LONG64>((ctx->Rip * 0x9E3779B97F4A7C15ull) ^ addr ^ ctx->Rsp);
+    if (InterlockedExchange64(&s_last, key) == key)
+    {
+        nb_text("  [near] as in the record above\n");
+        return;
+    }
+    nb_write_guarded(rec, ctx);
 }

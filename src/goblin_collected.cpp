@@ -84,9 +84,9 @@ static std::map<uint32_t, std::vector<uint64_t>> g_tile_to_rows;                
 // A g_tile_name_to_row (tile -> object_name -> row_ids) was built, cleared and remapped here and
 // never read once. It served the name-keyed fast path, which the rewrite to slot-and-position
 // classification replaced - the comment above it still described that path as current.
-// 3D slot map: tile → prefix → geom_slot → row_ids (duplicate-named parts share the
-// suffix-derived slot: the game writes one GEOF entry PER instance with the SAME slot
-// value - verified live: two collected AEG099_931_9006 produced GEOF slots [6, 6]).
+// 3D slot map: tile → model prefix → geom_slot (InstanceID - 9000) → row_ids (copy-pasted parts
+// share the InstanceID and so the slot: the game writes one GEOF entry PER instance with the SAME
+// slot value - verified live: two collected AEG099_931_9006 produced GEOF slots [6, 6]).
 static std::map<uint32_t, std::map<std::string, std::map<int, std::vector<uint64_t>>>> g_tile_slot_to_row;
 // MSB-local (posX, posY, posZ) per tracked row - used to detect ERR-style
 // "replacement" where a different AEG099_* spawns at the same coords.
@@ -154,7 +154,9 @@ struct GEOFEntry
     uint32_t raw_key;     // the table key as stored, 4th map component (DD) included - tile_id masks it off
 };
 
-// Each geom_idx holds two slots: flags=0x00 → even, flags=0x80 → odd
+// A GEOF record stores the part's InstanceID halved in geom_idx, its low bit in flags 0x80:
+// InstanceID = geom_idx * 2 + bit, and this returns InstanceID - 9000 (GEOM_IDX_MIN = 4500), the
+// slot geom_slot holds. Any model - the AEG463 "off by one" once blamed on it was a name-derived slot.
 static int aeg099_index_from_geof(uint16_t geom_idx, uint8_t flags)
 {
     return (geom_idx - GEOM_IDX_MIN) * 2 + ((flags & 0x80) ? 1 : 0);
@@ -629,11 +631,11 @@ struct WGMSnapshot
 
     // COORDINATE-FREE identity (engine's own key). Per ACTUAL-model prefix -> geom slot
     // -> live instances. The engine keys collected state on (model_id, geom_idx) only
-    // (FUN_1406b2b80: key = ((geom_idx | model_id<<0x11) << 0xf)); slot = runtime
-    // geom_idx - 0x2328 == GEOF slot == part suffix-9000, so this matches
-    // g_tile_slot_to_row directly - immune to any display-coord shift. px/pz kept
-    // only to disambiguate twins (same slot). suffix_slot = slot from the MSB name, for
-    // a live cross-check of the geom_idx->slot formula.
+    // (FUN_1406b2b80: key = ((geom_idx | model_id<<0x11) << 0xf)); geom_idx is the MSB
+    // part's InstanceID, slot = geom_idx - 0x2328 == GEOF slot == InstanceID - 9000, the
+    // row's geom_slot - so rows match their instances by key, as the game does. px/pz
+    // kept only to tell apart twins (several parts of one model with one InstanceID on a
+    // tile). suffix_slot = the number in the part name, for diagnostics only.
     struct SlotInst { bool alive; float px, pz; int suffix_slot;
                       uint8_t f263, f26B; uint32_t model_id, gidx;    // raw flags + engine id (diag)
                       uint32_t block; };  // the block key as stored (DD kept): which block it came from
@@ -736,33 +738,32 @@ static std::map<uint32_t, WGMSnapshot> read_wgm_snapshot(std::set<uint32_t> *raw
                     safe_read((char *)vec_begin + i * 8, &geom_ins, 8);
                     if (!geom_ins) continue;
 
+                    // Keep only the models we track, by the instance's ACTUAL model (inst+0x28) -
+                    // not by its part name, which an overhaul's own parts need not spell the
+                    // AEG way (Convergence's "Plant_0003"). Everything else (decorations,
+                    // colliders, signs, ...) is dropped here, before any string is read.
+                    uint32_t model_id = 0;
+                    safe_read((char *)geom_ins + 0x28, &model_id, 4);
+                    if (!g_tracked_model_ids.count(model_id))
+                        continue;
+                    if (t_wc_on)
+                        ++g_wn.family;
+
                     void *msb_part_ptr = nullptr;
                     safe_read((char *)geom_ins + 0x18 + 0x18 + 0x18, &msb_part_ptr, 8);
                     if (!msb_part_ptr) continue;
 
+                    // The part name, for the diagnostics only (suffix_slot below).
+                    char narrow[64] = {};
                     void *name_ptr = nullptr;
                     safe_read(msb_part_ptr, &name_ptr, 8);
-                    if (!name_ptr) continue;
-
-                    wchar_t name_buf[64] = {};
-                    safe_read(name_ptr, name_buf, sizeof(name_buf) - 2);
-
-                    char narrow[64] = {};
-                    for (int c = 0; c < 63 && name_buf[c]; c++)
-                        narrow[c] = (char)(name_buf[c] & 0xFF);
-
-                    // Keep only tracked AEG families. ERR uses both AEG099_*
-                    // (base-game gathering assets) and AEG463_* (DLC flowers/
-                    // bodies). Everything else (AEG001 decorations, colliders,
-                    // signs, …) is noise - drop it early.
-                    std::string narrow_str(narrow);
-                    bool is_tracked_family =
-                        narrow_str.compare(0, 7, "AEG099_") == 0 ||
-                        narrow_str.compare(0, 7, "AEG463_") == 0;
-                    if (!is_tracked_family)
-                        continue;
-                    if (t_wc_on)
-                        ++g_wn.family;
+                    if (name_ptr)
+                    {
+                        wchar_t name_buf[64] = {};
+                        safe_read(name_ptr, name_buf, sizeof(name_buf) - 2);
+                        for (int c = 0; c < 63 && name_buf[c]; c++)
+                            narrow[c] = (char)(name_buf[c] & 0xFF);
+                    }
 
                     // Runtime position lives in MsbPart +0x20 (3 floats). Only X and Z are taken:
                     // they disambiguate twins at the same slot. Y was read into a `py` that nothing
@@ -777,43 +778,35 @@ static std::map<uint32_t, WGMSnapshot> read_wgm_snapshot(std::set<uint32_t> *raw
                     // This is why some tiles' collected nodes never hid (NO-ROW-MATCH).
                     auto &snap = result[block_id & 0xFFFFFF00u];
 
-                    // Track alive state only for models we're actually hiding on the map
-                    std::string prefix = prefix_from_object_name(narrow);
-                    if (!prefix.empty() && g_tracked_prefixes.count(prefix))
-                    {
-                        // +0x263 bit1: persistent alive flag (survives restart)
-                        // +0x26B bit4: immediate collection flag (lost on tile reload)
-                        uint8_t f263 = 0, f26B = 0;
-                        safe_read((char *)geom_ins + 0x263, &f263, 1);
-                        safe_read((char *)geom_ins + 0x26B, &f26B, 1);
+                    // +0x263 bit1: persistent alive flag (survives restart)
+                    // +0x26B bit4: immediate collection flag (lost on tile reload)
+                    uint8_t f263 = 0, f26B = 0;
+                    safe_read((char *)geom_ins + 0x263, &f263, 1);
+                    safe_read((char *)geom_ins + 0x26B, &f26B, 1);
+                    bool alive = (f263 & 0x02) && !(f26B & 0x10);
 
-                        bool alive = (f263 & 0x02) && !(f26B & 0x10);
-                        // Coordinate-free record, keyed by ACTUAL model + geom slot
-                        // (the engine's identity). model_id @inst+0x28; geom_idx @
-                        // [[inst+0x48]+8]; slot = geom_idx - 0x2328. Keyed by the
-                        // model's prefix (not the part-name prefix) so ERR model
-                        // substitution (part AEG099_753 -> model AEG463_860) lines up
-                        // with g_tile_slot_to_row's geof_prefix.
-                        uint32_t model_id = 0;
-                        safe_read((char *)geom_ins + 0x28, &model_id, 4);
-                        void *gobj = nullptr;
-                        safe_read((char *)geom_ins + 0x48, &gobj, 8);
-                        uint32_t gidx = 0;
-                        if (gobj) safe_read((char *)gobj + 8, &gidx, 4);
-                        std::string mprefix = prefix_from_model_id(model_id);
-                        if (!mprefix.empty() && g_tracked_prefixes.count(mprefix))
-                        {
-                            int slot = (int)gidx - 0x2328;
-                            // suffix_slot from the MSB name (e.g. _9006 -> 6) for the
-                            // formula cross-check logged in refresh().
-                            int suffix_slot = -1;
-                            const char *us = strrchr(narrow, '_');
-                            if (us && us[1]) suffix_slot = atoi(us + 1) - 9000;
-                            snap.slot_insts[mprefix][slot].push_back(
-                                {alive, px, pz, suffix_slot, f263, f26B, model_id, gidx, block_id});
-                            if (t_wc_on)
-                                ++g_wn.tracked;
-                        }
+                    // The engine's identity: ACTUAL model + geom_idx, where geom_idx is the
+                    // part's InstanceID ([[inst+0x48]+8] - the MSB part, its name at +0, its
+                    // InstanceID at +8); slot = InstanceID - 0x2328 (9000), the same number
+                    // the generators bake from the MSB InstanceID into geom_slot. Keyed by the
+                    // model's prefix so ERR model substitution (part AEG099_753 -> model
+                    // AEG463_860) lines up with g_tile_slot_to_row's geof_prefix.
+                    uint32_t gidx = 0;
+                    safe_read((char *)msb_part_ptr + 8, &gidx, 4);
+                    std::string mprefix = prefix_from_model_id(model_id);
+                    if (!mprefix.empty())
+                    {
+                        int slot = (int)gidx - 0x2328;
+                        // suffix_slot: the number in the part NAME (e.g. _9006 -> 6), logged
+                        // next to the slot - it is not the identity (it differs from the
+                        // InstanceID for some parts) and nothing matches on it.
+                        int suffix_slot = -1;
+                        const char *us = strrchr(narrow, '_');
+                        if (us && us[1] >= '0' && us[1] <= '9') suffix_slot = atoi(us + 1) - 9000;
+                        snap.slot_insts[mprefix][slot].push_back(
+                            {alive, px, pz, suffix_slot, f263, f26B, model_id, gidx, block_id});
+                        if (t_wc_on)
+                            ++g_wn.tracked;
                     }
                 }
             }
@@ -934,34 +927,34 @@ void goblin::collected::initialize()
         if (!e.object_name || !e.object_name[0])
             continue;
 
-        std::string prefix = prefix_from_object_name(e.object_name);
-        if (prefix.empty())
-            continue;
-
-        g_tracked_prefixes.insert(prefix);
-
-        // GEOF buckets must use the part's ACTUAL model, which ERR sometimes substitutes
-        // (part AEG099_753_9000 instantiating DLC model AEG463_860): the game writes GEOF
-        // entries under the actual model's hash, so matching by the NAME prefix misses
-        // them and collected flowers stay visible on unloaded tiles after a restart.
-        std::string geof_prefix = prefix;
+        // The game keys a gather asset's collected state on (model, InstanceID) - the GEOF record and the
+        // live instance alike - so that is the row's identity here too: the model below, the InstanceID in
+        // geom_slot (InstanceID - 9000, baked by the generators). The part NAME is not part of it: its
+        // number differs from the InstanceID for some parts (vanilla m60_48_36 AEG463_840_9005 is InstanceID
+        // 9006), and an overhaul's own parts need not follow the AEG naming at all (Convergence's
+        // "Plant_0003").
+        //
+        // The model: the part's ACTUAL one, which ERR sometimes substitutes (part AEG099_753_9000
+        // instantiating DLC model AEG463_860) and a custom-named part does not spell out - the generated
+        // override table carries it for every row whose name does not give it; else the name's prefix.
+        std::string geof_prefix = prefix_from_object_name(e.object_name);
         {
             auto *end = generated::GEOF_MODEL_OVERRIDES + generated::GEOF_MODEL_OVERRIDE_COUNT;
             auto *ov = std::lower_bound(
                 generated::GEOF_MODEL_OVERRIDES, end, e.row_id,
                 [](const generated::GeofModelOverride &o, uint64_t id) { return o.row_id < id; });
             if (ov != end && ov->row_id == e.row_id)
-            {
                 geof_prefix = prefix_from_model_id(ov->model_id);
-                g_tracked_prefixes.insert(geof_prefix);  // feeds g_tracked_model_ids (GEOF filter)
-            }
         }
+        if (geof_prefix.empty())
+            continue;
+        g_tracked_prefixes.insert(geof_prefix);  // feeds g_tracked_model_ids (the GEOF and live-instance filter)
 
         uint32_t tile = encode_tile(e.data.areaNo, e.data.gridXNo, e.data.gridZNo);
         g_tile_to_rows[tile].push_back(e.row_id);
 
-        // 3D slot map: tile → ACTUAL-model prefix → geom_slot → row_ids
-        if (e.geom_slot >= 0)
+        // 3D slot map: tile → ACTUAL-model prefix → geom_slot (InstanceID - 9000) → row_ids
+        if (e.geom_slot != generated::kNoGeomSlot)
             g_tile_slot_to_row[tile][geof_prefix][e.geom_slot].push_back(e.row_id);
 
         // MSB-local position for replacement detection via WGM occupancy. Use the
@@ -1332,11 +1325,18 @@ int goblin::collected::refresh()
     int kept_by_transit = 0, kept_by_rebuild = 0; // hidden rows whose alive reading was not taken
     std::set<uint32_t> kept_blocks;               // the transit blocks that actually kept one
 
-    // WGM classification. The slot survives only as the shape of the map we walk - the match
-    // itself is by position, for the reason spelled out at the inner loop below. (An earlier
-    // rewrite here WAS coordinate-free and keyed on the engine's (model_id, geom_idx) identity;
-    // it left collected nodes as NO-ROW-MATCH and was replaced. Do not restore that claim
-    // without also changing the loop.)
+    // WGM classification, by the game's own key: a row's instances are the live ones of its model whose
+    // geom_idx is the row's InstanceID (geom_slot; see WGMSnapshot). Position plays no part in finding
+    // them. It only tells apart twins - several parts of one model with one InstanceID on a tile (ERR
+    // copy-pastes keep the InstanceID), which the engine fuses into one collected key anyway: each row
+    // takes the twin nearest to it. A row whose instance is not live on a loaded tile (gather nodes are
+    // instantiated lazily) gets no outcome here; its GEOF/sticky state stands.
+    //
+    // History: this was matched by position for a while, with "any instance of the model within 4u" as
+    // a fallback that could hand a row its neighbour's state. The key match had failed because
+    // geom_slot used to be baked from the number in the part NAME, which differs from the InstanceID
+    // for some parts (vanilla m60_48_36 AEG463_840_9005 is InstanceID 9006 - the "gathered lily stays
+    // on the map" report). The generators bake it from the MSB InstanceID now.
     for (auto &[tile_id, snap] : wgm)
     {
         wgm_tiles.insert(tile_id);
@@ -1345,73 +1345,36 @@ int goblin::collected::refresh()
         if (tile_it == g_tile_slot_to_row.end())
             continue;
 
-        // Position-based match within (tile, model), NOT slot-keyed. The engine's live
-        // geom_idx (slot = geom_idx - 0x2328) does NOT always equal the MSB name-suffix
-        // our geom_slot was baked from, so slot-keyed matching left collected nodes as
-        // NO-ROW-MATCH and they never hid (the vanilla "gathered lily stays on the map"
-        // report). Instead flatten every row and every live instance of this model in the
-        // tile, and match each row to its nearest instance by REAL geometry coords.
-        // g_entry_positions holds real_posX/posZ, so a marker displayed away from its geometry -
-        // which broke the ORIGINAL position heuristic and prompted the slot rewrite - is moot.
         for (auto &[prefix, slot_map] : tile_it->second)
         {
             auto pref_it = snap.slot_insts.find(prefix);
             if (pref_it == snap.slot_insts.end())
                 continue;  // no live instance of this model on the tile → GEOF/sticky handle
 
-            std::vector<const WGMSnapshot::SlotInst *> insts;
-            for (auto &[slot, sv] : pref_it->second)
-                for (auto &in : sv) insts.push_back(&in);
-            if (insts.empty())
-                continue;
-
             for (auto &[slot, row_ids] : slot_map)
+            {
+                auto inst_it = pref_it->second.find(slot);
+                if (inst_it == pref_it->second.end() || inst_it->second.empty())
+                    continue;  // the row's own instance is not live (yet) → GEOF/sticky handle
+                const auto &cands = inst_it->second;
+
                 for (uint64_t row_id : row_ids)
                 {
-                    auto pt = g_entry_positions.find(row_id);
-                    if (pt == g_entry_positions.end()) continue;
-                    auto [ex, ey, ez] = pt->second;
-                    // Two candidates per row: the nearest instance of the model, and the
-                    // nearest instance whose MSB name carries THIS row's slot.
-                    const WGMSnapshot::SlotInst *best = nullptr;
-                    float best_d2 = 1e18f;
-                    const WGMSnapshot::SlotInst *named = nullptr;
-                    float named_d2 = 1e18f;
-                    for (auto *in : insts)
+                    const WGMSnapshot::SlotInst *best = &cands.front();
+                    if (cands.size() > 1)
                     {
-                        float dx = in->px - ex, dz = in->pz - ez;
-                        float d2 = dx * dx + dz * dz;
-                        if (d2 < best_d2) { best_d2 = d2; best = in; }
-                        if (in->suffix_slot == slot && d2 < named_d2) { named_d2 = d2; named = in; }
-                    }
-                    // Same physical node: baked real coords match the live MsbPart
-                    // position to well under 1u. Reject a far "nearest" (the row's own
-                    // instance hasn't spawned - don't cross-match to another node's).
-                    //
-                    // Within that radius the same-named instance wins over the merely
-                    // nearest one. Twins - several rows of ONE model at ONE MSB position
-                    // (ERR m30_13 AEG099_821_9000/_9001; 13 such groups, 27 rows, in the err
-                    // bake) - otherwise all resolve to whichever instance the map yields
-                    // first, and picking up one of them hid every twin's marker
-                    // (2026-09-14: row 805, the _9001 relocated onto its pickup target,
-                    // vanished the moment _9000 was collected).
-                    if (named && named_d2 <= 16.0f)
-                    {
-                        best = named;
-                        best_d2 = named_d2;
-                    }
-                    else if (!best || best_d2 > 16.0f)
-                    {
-                        // Nothing at the baked position. The asset may have moved (a game/mod
-                        // update relocating it, or a marker placed on a pickup target away
-                        // from the asset itself). Fall back to the MSB identity: the live
-                        // part name's suffix - parsed from the SAME MSB name our geom_slot was
-                        // baked from, NOT the engine's geom_idx (the formula that failed for
-                        // lilies). Nearest same-named instance wins; duplicate-named twins
-                        // share one collected key in the engine anyway.
-                        best = named;
-                        best_d2 = named_d2;
-                        if (!best) continue;
+                        auto pt = g_entry_positions.find(row_id);
+                        if (pt != g_entry_positions.end())
+                        {
+                            auto [ex, ey, ez] = pt->second;
+                            float best_d2 = 1e18f;
+                            for (const auto &in : cands)
+                            {
+                                const float dx = in.px - ex, dz = in.pz - ez;
+                                const float d2 = dx * dx + dz * dz;
+                                if (d2 < best_d2) { best_d2 = d2; best = &in; }
+                            }
+                        }
                     }
                     if (!best->alive)
                         new_collected.insert(row_id);
@@ -1432,6 +1395,7 @@ int goblin::collected::refresh()
                     else
                         demonstrably_alive_rows.insert(row_id);
                 }
+            }
         }
     }
 
@@ -1448,19 +1412,12 @@ int goblin::collected::refresh()
             auto prefix_it = tile_it->second.find(prefix);
             if (prefix_it == tile_it->second.end()) continue;
 
-            // Single-instance fallback. If this tile has exactly one row for
-            // this prefix, any GEOF entry means that row was collected - no
-            // need to match a slot. aeg099_index_from_geof() is calibrated
-            // for AEG099_*; AEG463_* uses a different encoding (verified via
-            // memory dump: m60_48_36 AEG463_840 has geom_slot=5 in MAP_ENTRY
-            // but GEOF reports geom_idx=4503 → AEG099 formula computes
-            // slot=6, off by one). For single-instance prefixes the slot is
-            // irrelevant, so skip the lookup entirely.
-            if (prefix_it->second.size() == 1 && prefix_it->second.begin()->second.size() == 1)
-            {
-                new_collected.insert(prefix_it->second.begin()->second.front());
-                continue;
-            }
+            // No "one row of this model on the tile, so any record is its" shortcut: it hid that row
+            // when an unmarked part of the same model was picked. It existed because of an apparent
+            // AEG463 encoding quirk (m60_48_36 AEG463_840 had geom_slot 5 while GEOF reported
+            // geom_idx 4503, slot 6) that was in fact the slot being baked from the part NAME
+            // (AEG463_840_9005) instead of its InstanceID (9006). aeg099_index_from_geof() yields
+            // InstanceID - 9000 for every model, which is what geom_slot holds now.
 
             // Per-slot match. Duplicate-named parts (ERR copy-pastes that keep the
             // part Name) collapse to the SAME (model_id, geom_idx) key in the engine -
@@ -1767,7 +1724,7 @@ std::string goblin::collected::diagnose_rows(const std::vector<uint64_t> &live_r
                  geof_prefix.c_str(), hidden ? "HIDDEN (in the collected set)" : "SHOWN (not collected)");
         o << buf;
 
-        // WGM: the live instances of this model on the tile, nearest first.
+        // WGM: the live instances of this model on the tile, nearest first (slot = InstanceID - 9000).
         auto wt = wgm.find(tile);
         const bool loaded = wt != wgm.end();
         if (!loaded)
@@ -1800,32 +1757,23 @@ std::string goblin::collected::diagnose_rows(const std::vector<uint64_t> &live_r
                 snprintf(buf, sizeof(buf), "        WGM: tile loaded, %zu instance(s) of %s (%zu tracked total):\n",
                          rows.size(), geof_prefix.c_str(), total);
                 o << buf;
-                // Same rule as refresh(): the nearest instance whose MSB name carries this
-                // row's slot if it lies within 4u; else the nearest instance within 4u; else
-                // the same-named instance at any distance.
-                const Row *byname = nullptr;
+                // Same rule as refresh(): the instance whose geom_idx is this row's InstanceID (slot ==
+                // geom_slot); among twins with that key, the nearest one. Listed nearest first, with
+                // the slot each instance carries, so a row without a match shows what IS there.
+                const Row *match = nullptr;
                 for (const auto &r : rows)
-                    if (r.in->suffix_slot == e->geom_slot && (!byname || r.d < byname->d)) byname = &r;
-                const bool named_near = byname && byname->d <= 4.0f;
-                const bool pos_match = !named_near && !rows.empty() && rows.front().d <= 4.0f;
+                    if (r.slot == e->geom_slot && (!match || r.d < match->d)) match = &r;
+                if (!match)
+                    o << "        no live instance with this row's InstanceID -> no WGM outcome (GEOF/sticky state stands)\n";
                 for (size_t i = 0; i < rows.size() && i < 8; ++i)
                 {
                     const auto &r = rows[i];
                     const char *outcome = "";
-                    if (named_near && byname == &r)
-                        outcome = r.in->alive ? "  <- match (same name-slot, within 4u): ALIVE"
-                                              : "  <- match (same name-slot, within 4u): dead -> collected";
-                    else if (named_near && i == 0)
-                        outcome = "  <- nearest, but a same-named twin within 4u takes precedence";
-                    else if (pos_match && i == 0)
-                        outcome = r.in->alive ? "  <- match: ALIVE" : "  <- match: dead -> collected";
-                    else if (i == 0 && !byname)
-                        outcome = "  <- nearest, but > 4u, and no instance is named with this row's slot: NO MATCH";
-                    else if (i == 0)
-                        outcome = "  <- nearest, but > 4u: position match fails, name-slot fallback below";
-                    if (!named_near && !pos_match && byname == &r)
-                        outcome = byname->in->alive ? "  <- name-slot match: ALIVE"
-                                                    : "  <- name-slot match: dead -> collected";
+                    if (match == &r)
+                        outcome = r.in->alive ? "  <- match (this row's InstanceID): ALIVE"
+                                              : "  <- match (this row's InstanceID): dead -> collected";
+                    else if (r.slot == e->geom_slot)
+                        outcome = "  <- same InstanceID (twin), a nearer one decides";
                     snprintf(buf, sizeof(buf),
                              "          slot=%d name-slot=%d pos=(%.2f,%.2f) dist=%.1f alive=%d f263=0x%02X "
                              "f26B=0x%02X model=%u gidx=%u block _%02u%s\n",
@@ -1856,8 +1804,8 @@ std::string goblin::collected::diagnose_rows(const std::vector<uint64_t> &live_r
             o << buf;
         }
         if (loaded)
-            o << "        rule: tile LOADED -> WGM decides: nearest instance within 4u, else the instance "
-                 "whose MSB name carries this row's slot; a dead match hides. GEOF is not consulted "
+            o << "        rule: tile LOADED -> WGM decides: the live instance of this model whose geom_idx is "
+                 "the row's InstanceID (the nearest, among twins); a dead match hides. GEOF is not consulted "
                  "while loaded, with two exceptions: a GEOF record listed here while its block is also "
                  "loaded (saved state not applied yet) makes the instance of that same block with the "
                  "same model and geom index count as dead; and for up to 15 s after the table was lost "

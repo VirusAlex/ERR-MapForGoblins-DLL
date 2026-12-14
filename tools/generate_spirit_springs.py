@@ -132,7 +132,7 @@ def main():
                 # unreachable terrain (no jump triggers in-game).
                 if is_unreachable_in_err(map_name, str(r.Name), y):
                     continue
-                key = (area, round(x, 0), round(z, 0))
+                key = (area, gx, gz, round(x, 0), round(z, 0))  # tile-local coords repeat per tile
                 if key in seen_springs:
                     continue
                 seen_springs.add(key)
@@ -149,7 +149,7 @@ def main():
             x = round(float(r.Position.X), 3)
             y = round(float(r.Position.Y), 3)
             z = round(float(r.Position.Z), 3)
-            key = (area, round(x, 0), round(z, 0))
+            key = (area, gx, gz, round(x, 0), round(z, 0))  # tile-local coords repeat per tile
             if key in seen_springs:
                 continue
             seen_springs.add(key)
@@ -167,7 +167,7 @@ def main():
             x = round(float(p.Position.X), 3)
             y = round(float(p.Position.Y), 3)
             z = round(float(p.Position.Z), 3)
-            key = (area, round(x, 0), round(z, 0))
+            key = (area, gx, gz, round(x, 0), round(z, 0))  # tile-local coords repeat per tile
             if key in seen_springs:
                 continue
             seen_springs.add(key)

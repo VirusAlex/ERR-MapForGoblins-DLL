@@ -125,7 +125,7 @@ def _scan_game_for_flee_spawns():
             return {}
         msb = msb_read.Invoke(None, Array[Object]([str(p)]))
         return {int(e.EntityID): (str(e.ModelName), int(e.NPCParamID),
-                                  float(e.Position.X), float(e.Position.Y), float(e.Position.Z))
+                                  float(e.Position.X), float(e.Position.Y), float(e.Position.Z), str(e.Name))
                 for e in msb.Parts.Enemies}
 
     def flee_flag(tile, gx, gz, death_flag):
@@ -171,14 +171,16 @@ def _scan_game_for_flee_spawns():
         ents = msb_enemies(flee_tile)
         if flag not in ents:                             # flag == the flee-spawn entity id
             continue
-        model, npc, x, y, z = ents[flag]
+        model, npc, x, y, z, part = ents[flag]
         # confirm the SAME npc exists at a destination tile (true relocation)
-        if not any(npc in {n for (_, n, _, _, _) in msb_enemies(dt).values()} for dt in dest_tiles):
+        if not any(npc in {v[1] for v in msb_enemies(dt).values()} for dt in dest_tiles):
             continue
         a, gx, gz = int(flee_tile[1:3]), int(flee_tile[4:6]), int(flee_tile[7:9])
         mnum = int(model[1:]) if model[:1] == "c" and model[1:].isdigit() else 0
         marker_flag = flee_flag(flee_tile, gx, gz, flag) or flag   # flee flag, not death
-        out.append({"tile": [a, gx, gz], "flag": marker_flag, "death_flag": flag,
+        # "part" / "death_flag" (= the part's EntityID) identify the flee-spawn: the generators match
+        # its drop records and its boss row on them, not on position.
+        out.append({"tile": [a, gx, gz], "flag": marker_flag, "death_flag": flag, "part": part,
                     "x": x, "y": y, "z": z,
                     "enemy_id": 900000000 + mnum * 1000 + 4 if mnum else 0, "model": model})
     try:
@@ -191,9 +193,12 @@ def _scan_game_for_flee_spawns():
 
 def detect_flee_spawns(refresh=False):
     """Build-agnostic flee-spawn list (cached). tile stored as [a,gx,gz]."""
+    data = None
     if not refresh and CACHE.exists():
         data = json.load(open(CACHE, encoding="utf-8"))
-    else:
+        if any("part" not in d for d in data):
+            data = None                 # written before the part name was kept: rescan
+    if data is None:
         data = _scan_game_for_flee_spawns()
     return [{**d, "tile": tuple(d["tile"])} for d in data]
 

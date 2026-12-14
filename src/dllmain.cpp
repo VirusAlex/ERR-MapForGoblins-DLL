@@ -191,6 +191,7 @@ static bool seh_invoke_void(InitFn fn)
 static void init_map_data()         { goblin::generated::load_map_data(); }
 static void init_name_tables()      { goblin::generated::load_name_tables(); }
 static void init_modutils()         { modutils::initialize(); }
+static void init_crash_heap_range()  { goblin::crashdiag::resolve_heap_release_range(); }
 static void init_from_params()      { from::params::initialize(); }
 static void init_collected()        { goblin::collected::initialize(); }
 static void init_kindling()         { goblin::kindling::initialize(); }
@@ -553,6 +554,11 @@ static void crash_write_record(const char *label, DWORD code, uintptr_t fault,
         crash_write(line, len);
     }
     crash_write_stack(ctx);
+    FlushFileBuffers(g_crash_file);
+    // The memory around the fault, AFTER the stack and a flush: it is the longest part of the
+    // record and the only one that walks memory, so whatever happens in it, the lines above are
+    // already on disk. Once per fault (the [CRASH] twin of an [EXCEPTION] says "as above").
+    goblin::crashdiag::write_neighbourhood(rec, ctx);
     FlushFileBuffers(g_crash_file);
 }
 
@@ -976,6 +982,9 @@ static void setup_mod()
     safe_init_step(&init_name_tables, "generated::load_name_tables");
 
     safe_init_step(&init_modutils,    "modutils::initialize");
+    // For the crash writer only: where the game's heap release routine is, so a fault inside it
+    // gets its block decoded. One signature scan; a miss costs only that decode.
+    safe_init_step(&init_crash_heap_range, "crashdiag::heap_range");
 
     // Place the RVA anchors before anything can need one. The pass reads all of .text once
     // (~50ms) and every consumer of an anchor is a render or hook path, so it is done here

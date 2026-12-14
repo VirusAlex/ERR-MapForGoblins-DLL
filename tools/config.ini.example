@@ -66,6 +66,12 @@ throne_mod_dir =
 # overlays). Example: C:\Games\TheGardenOfEyes2025
 gardenofeyes_mod_dir =
 
+# Optional: path to The Age of Night overhaul's me3 package dir (the 'mod' folder holding its
+# regulation.bin, map/, event/, msg/), for the ageofnight build profile (build.bat ... --ageofnight).
+# game_dir must also be set and UXM-unpacked (partial overlay -> staged merged-over-vanilla, same as
+# the other overlays). Example: C:\Mods\TheAgeOfNight\mod
+ageofnight_mod_dir =
+
 # Optional: path to SmithBox install (only needed by some research scripts
 # under tools/_*.py — not required by the core build pipeline).
 # Example: C:\Tools\Smithbox_2_1_2_2016_02_16_a

@@ -123,12 +123,16 @@ inline bool state_rule_exists_only_then(StateShow show)
     return show == StateShow::OnlyWhileOn || show == StateShow::OnlyWhileOff;
 }
 
+// geom_slot of a row that has none. InstanceID - 9000 is negative for a part numbered below 9000
+// (Convergence's own parts), so -1 is a real slot and "none" needs a value no InstanceID gives.
+inline constexpr int16_t kNoGeomSlot = INT16_MIN;
+
 struct MapEntry
 {
     uint64_t row_id;
     from::paramdef::WORLD_MAP_POINT_PARAM_ST data;
     Category category;
-    int16_t geom_slot;    // GEOF slot = InstanceID - 9000; -1 if N/A
+    int16_t geom_slot;    // the part's InstanceID - 9000 (the game's collected-state key with the model); kNoGeomSlot if N/A
     int16_t name_suffix;  // e.g. 9003 from "AEG099_821_9003"; -1 if N/A
     const char *object_name;  // full MSB object name e.g. "AEG099_821_9003"; nullptr if N/A
     // Source item-lot linkage for live-loot mode (read getItemFlagId/item from
