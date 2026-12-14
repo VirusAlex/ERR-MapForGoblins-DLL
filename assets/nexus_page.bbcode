@@ -13,15 +13,17 @@ Thousands of loot and world icons on the in-game map, and [b]no regulation.bin c
 
 This mod supports many overhauls, pick the one for your game:
 [list]
-[*][b]Vanilla version[/b], for the base game + Shadow of the Erdtree (not required). ~7400 icons. Also works with the [url=https://www.nexusmods.com/eldenring/mods/428]Item & Enemy Randomizer[/url] - see details below.[/*]
-[*][b]ERR version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/541]ERR[/url]. ~9700 icons, including the ERR-specific stuff (Rune Pieces, Ember Pieces, Kindling Spirits, unique loot etc).[/*]
-[*][b]Convergence version[/b], for [url=https://www.nexusmods.com/eldenring/mods/3419]The Convergence[/url] (3.x, me3), ~8700 icons. The mod includes the new/relocated loot, new bosses and reworked zones.[/*]
-[*][b]ERTE version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/2747]ERTE[/url], ~8800 icons.[/*]
-[*][b]Golden Age version[/b], for the [url=https://afdian.com/a/moke16864]Elden Ring Golden Age[/url] overhaul (me3), ~7500 icons.[/*]
-[*][b]ELDEN VINS version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/4709]ELDEN VINS[/url] overhaul (me3), ~8000 icons.[/*]
-[*][b]Elden Ring Reborn version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/2202]Elden Ring Reborn[/url] overhaul (me3), ~7500 icons.[/*]
-[*][b]Graceborne version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/5207]Graceborne[/url] Bloodborne-inspired overhaul (me3), ~7400 icons.[/*]
-[*][b]DM Throne version[/b], for the [url=https://www.patreon.com/cw/puyuan]Dark Moon: Throne[/url] overhaul (me3), ~7500 icons.[/*]
+[*][b]Vanilla version[/b], for the base game + Shadow of the Erdtree (not required). ~7500 icons. Also works with the [url=https://www.nexusmods.com/eldenring/mods/428]Item & Enemy Randomizer[/url] - see details below.[/*]
+[*][b]ERR version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/541]ERR[/url]. ~9800 icons, including the ERR-specific stuff (Rune Pieces, Ember Pieces, Kindling Spirits, unique loot etc).[/*]
+[*][b]Convergence version[/b], for [url=https://www.nexusmods.com/eldenring/mods/3419]The Convergence[/url] (3.x, me3), ~8800 icons. The mod includes the new/relocated loot, new bosses and reworked zones.[/*]
+[*][b]ERTE version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/2747]ERTE[/url], ~8900 icons.[/*]
+[*][b]Golden Age version[/b], for the [url=https://afdian.com/a/moke16864]Elden Ring Golden Age[/url] overhaul (me3), ~7600 icons.[/*]
+[*][b]ELDEN VINS version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/4709]ELDEN VINS[/url] overhaul (me3), ~8100 icons.[/*]
+[*][b]Elden Ring Reborn version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/2202]Elden Ring Reborn[/url] overhaul (me3), ~7600 icons.[/*]
+[*][b]Graceborne version[/b], for the [url=https://www.nexusmods.com/eldenring/mods/5207]Graceborne[/url] Bloodborne-inspired overhaul (me3), ~7600 icons.[/*]
+[*][b]DM Throne version[/b], for the [url=https://www.patreon.com/cw/puyuan]Dark Moon: Throne[/url] overhaul (me3), ~7600 icons.[/*]
+[*][b]The Garden of Eyes version[/b], for [url=https://www.patreon.com/GardenOfEyes/posts/garden-of-eyes-143055146]The Garden of Eyes[/url] overhaul, ~8700 icons.[/*]
+[*][b]The Age of Night version[/b], for [url=https://www.nexusmods.com/eldenring/mods/11844]The Age of Night[/url], the Nightreign overhaul (me3), ~7600 icons.[/*]
 [/list]
 [i]Each build is up to date to the game/overhaul version it was generated from. After a major update to that game or overhaul, I will update this mod.[/i]
 
@@ -195,13 +197,35 @@ path = 'MapForGoblins.dll'[/code][/*]
 [/list]
 A Throne update replaces the .me3 profile, so after updating the overhaul add the entry again.[/spoiler]
 
+[color=#ec6d13][size=4][b]The Garden of Eyes[/b][/size][/color]
+[spoiler]Load the mod as a native DLL with the same loader you use for The Garden of Eyes, next to TheGardenOfEyes.dll.
+[list=1]
+[*]Copy [b]MapForGoblins.dll[/b] and [b]MapForGoblins.ini[/b] next to [b]TheGardenOfEyes.dll[/b][/*]
+[*]me3: open your [b][color=#ec6d13].me3[/color][/b] profile in a text editor and add a new [color=#f2995a][[natives]][/color] section:
+[code][[natives]]
+path = 'MapForGoblins.dll'[/code]
+ModEngine2: add [b]"MapForGoblins.dll"[/b] to [b]external_dlls[/b] in [b][color=#ec6d13]config_eldenring.toml[/color][/b][/*]
+[*]Launch the game the way you launch The Garden of Eyes[/*]
+[/list][/spoiler]
+
+[color=#ec6d13][size=4][b]The Age of Night[/b][/size][/color] (me3)
+[spoiler]The Age of Night launches through [b]me3[/b] with its [b]TheAgeOfNight.me3[/b] profile.
+[list=1]
+[*]Copy [b]MapForGoblins.dll[/b] and [b]MapForGoblins.ini[/b] into the TheAgeOfNight folder (next to TheAgeOfNight.me3)[/*]
+[*]Open [b][color=#ec6d13]TheAgeOfNight.me3[/color][/b] in a text editor and add a new [color=#f2995a][[natives]][/color] section at the end:
+[code][[natives]]
+path = 'MapForGoblins.dll'[/code][/*]
+[*]Launch by double-clicking TheAgeOfNight.me3 as usual[/*]
+[/list][/spoiler]
+
 
 [center][b][color=#ec6d13][size=6]REQUIREMENTS[/size][/color][/b][/center]
 [list]
 [*]Vanilla version: a DLL loader - [url=https://github.com/garyttierney/me3/releases]ModEngine3[/url], [url=https://github.com/soulsmods/ModEngine2/releases]ModEngine2[/url], or [url=https://www.nexusmods.com/eldenring/mods/117]Elden Mod Loader[/url][/*]
 [*]ERR version: [url=https://www.nexusmods.com/eldenring/mods/541]ERR[/url] itself, nothing else. The mod loads through ERR's own loader.[/*]
-[*][url=https://www.nexusmods.com/eldenring/mods/3419]The Convergence[/url] / [url=https://www.nexusmods.com/eldenring/mods/2747]ERTE[/url] / [url=https://afdian.com/a/moke16864]Golden Age[/url] / [url=https://www.nexusmods.com/eldenring/mods/4709]ELDEN VINS[/url] / [url=https://www.nexusmods.com/eldenring/mods/5207]Graceborne[/url] / [url=https://www.patreon.com/cw/puyuan]Dark Moon: Throne[/url] versions: the matching overhaul installed (me3). Shadow of the Erdtree is required by the overhauls themselves.[/*]
+[*][url=https://www.nexusmods.com/eldenring/mods/3419]The Convergence[/url] / [url=https://www.nexusmods.com/eldenring/mods/2747]ERTE[/url] / [url=https://afdian.com/a/moke16864]Golden Age[/url] / [url=https://www.nexusmods.com/eldenring/mods/4709]ELDEN VINS[/url] / [url=https://www.nexusmods.com/eldenring/mods/5207]Graceborne[/url] / [url=https://www.patreon.com/cw/puyuan]Dark Moon: Throne[/url] / [url=https://www.nexusmods.com/eldenring/mods/11844]The Age of Night[/url] versions: the matching overhaul installed (me3). Shadow of the Erdtree is required by the overhauls themselves.[/*]
 [*][url=https://www.nexusmods.com/eldenring/mods/2202]Elden Ring Reborn[/url] version: an installed Elden Ring Reborn (it ships its own me3). Shadow of the Erdtree is required by the overhaul itself.[/*]
+[*][url=https://www.patreon.com/GardenOfEyes/posts/garden-of-eyes-143055146]The Garden of Eyes[/url] version: an installed The Garden of Eyes (me3 or ModEngine2).[/*]
 [*][color=#ff0000][b][size=4]OFFLINE ONLY.[/size][/b][/color] Mod loaders disable EAC, so the "Inappropriate activity detected" message at launch is normal.[/*]
 [/list]
 
@@ -222,6 +246,8 @@ The mod is open source: [url=https://github.com/VirusAlex/ERR-MapForGoblins-DLL]
 [*]The [b]ERTE team[/b] for the [url=https://www.nexusmods.com/eldenring/mods/2747]ERTE[/url][/*]
 [*][b][url=https://www.nexusmods.com/profile/mahku]mahku[/url][/b] and the VINS team for the [url=https://www.nexusmods.com/eldenring/mods/4709]ELDEN VINS[/url], [b]halcyonproject[/b] for [url=https://www.nexusmods.com/eldenring/mods/2202]Elden Ring Reborn[/url], and the [b][url=https://afdian.com/a/moke16864]Golden Age[/url][/b] team[/*]
 [*][b][url=https://www.nexusmods.com/profile/corvianNoctis]corvianNoctis[/url][/b] for the [url=https://www.nexusmods.com/eldenring/mods/5207]Graceborne[/url][/*]
+[*][b][url=https://www.patreon.com/GardenOfEyes]GardenOfEyes[/url][/b] for [url=https://www.patreon.com/GardenOfEyes/posts/garden-of-eyes-143055146]The Garden of Eyes[/url][/*]
+[*][b][url=https://www.nexusmods.com/profile/lhydrosa]lhydrosa[/url][/b] for [url=https://www.nexusmods.com/eldenring/mods/11844]The Age of Night[/url][/*]
 [*][b][url=https://next.nexusmods.com/profile/YunWuLian1]yun-wulian[/url][/b] for the Chinese (Simplified & Traditional) overlay localization and an in-menu multi-controller gamepad fix[/*]
 [*][b][url=https://github.com/yeousherang]yeousherang[/url][/b] for the Korean overlay localization[/*]
 [*][b][url=https://github.com/AnThanhLe]AnThanhLe[/url][/b] for the Vietnamese overlay localization[/*]
