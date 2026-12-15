@@ -26,6 +26,7 @@ src/generated_graceborne/
 src/generated_throne/
 src/generated_gardenofeyes/
 src/generated_ageofnight/
+src/generated_eldentweaks/
 
 # Release + snapshot packages, zips, and the changelog all live under releases\
 releases/

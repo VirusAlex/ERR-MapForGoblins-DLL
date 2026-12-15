@@ -981,6 +981,25 @@ def boss_flag_drop_records(boss_by_flag):
 # row_id -> {'cond': DNF, 'secondary': bool} for dialogue rewards (write_rows fills it, main writes it).
 TALK_CONDS = {}
 
+# Item textId = real id + its ItemLot category's band offset (the DLL picks the source FMG by
+# band: goblin_messages.cpp setup_messages, goblin_inject.cpp encode_live_item). Each band is
+# 100M wide, so a real id must stay below 100M - except weapons: an overhaul can ship weapon
+# ids >= 100M (Elden Tweaks: 101000000 War Mace ... 113120000 Golem's Greataxe), which at +100M
+# would land in the ProtectorName band. Those take a band of their own, +1000M, i.e.
+# [1100M, 1600M), below the NpcName hi band; it holds weapon ids up to 600M.
+CATEGORY_OFFSETS = {1: 500000000, 2: 100000000, 3: 200000000, 4: 300000000, 5: 400000000}
+WEAPON_HI_OFFSET = 1000000000
+
+
+def encode_item_textid(iid, cat):
+    """Offset-encoded textId of item `iid` of ItemLot category `cat`; None if it fits no band.
+    An unknown category keeps the raw id, as before."""
+    if cat == 2 and 100000000 <= iid < 600000000:
+        return iid + WEAPON_HI_OFFSET
+    if iid >= 100000000:
+        return None
+    return iid + CATEGORY_OFFSETS.get(cat, 0)
+
 
 def write_rows(records, filepath, icon_id, start_id, lot_linkage=None):
     """Write row file + slots JSON from records.
@@ -1031,21 +1050,19 @@ def write_rows(records, filepath, icon_id, start_id, lot_linkage=None):
         #   cat=3 (armour):   id + 200000000   → DLL reads ProtectorName FMG
         #   cat=4 (talisman): id + 300000000   → DLL reads AccessoryName FMG
         #   cat=5 (gem/aow):  id + 400000000   → DLL reads GemName FMG
-        CATEGORY_OFFSETS = {1: 500000000, 2: 100000000, 3: 200000000, 4: 300000000, 5: 400000000}
+        # (weapon ids >= 100M take the +1000M band, see encode_item_textid)
         primary_item = rec['items'][0] if rec['items'] else {}
         item_id = primary_item.get('id', 0)
         item_cat = primary_item.get('category', 1)
-        # Band-width invariant: each family's textId band is 100M wide, so a real id
-        # must stay < 100M or it overflows into the NEXT family's band and the DLL
-        # would read the wrong source FMG (wrong item name). Real ids are far below
-        # this (weapons <=68M, goods <=~3M); fail the build loudly if a profile ever
-        # ships an id that breaks it, instead of mislabelling a marker in-game.
-        if item_id >= 100000000:
-            raise SystemExit(
-                f"[band-overflow] {cat_name}: item id {item_id} (cat {item_cat}) >= 100M "
-                f"overflows its textId band into the next family. The offset encoding "
-                f"requires real ids < 100M per family.")
-        text_id1 = item_id + CATEGORY_OFFSETS.get(item_cat, 0) if item_id > 0 else 0
+        if item_id > 0:
+            text_id1 = encode_item_textid(item_id, item_cat)
+            if text_id1 is None:
+                # Fail the build loudly instead of mislabelling a marker in-game.
+                raise SystemExit(
+                    f"[band-overflow] {Path(filepath).name}: item id {item_id} (cat {item_cat}) "
+                    f"does not fit its textId band (see encode_item_textid).")
+        else:
+            text_id1 = 0
 
         # Determine display mask
         if area in UNDERGROUND_AREAS:
@@ -1573,12 +1590,9 @@ def main():
         # marker's textId: no English fallback for them (blank in a language whose FMG lacks the
         # name - three Tarnished Pack weapons on a Chinese client, 2026-09-15), and live loot
         # treated every one as "a different item than baked".
-        if cat == 1: return iid + 500000000          # goods
-        if cat == 2: return iid + 100000000          # weapon, ammo included
-        if cat == 3: return iid + 200000000          # protector
-        if cat == 4: return iid + 300000000          # accessory
-        if cat == 5: return iid + 400000000          # gem (ash of war)
-        return None
+        if cat not in CATEGORY_OFFSETS or iid <= 0:
+            return None
+        return encode_item_textid(iid, cat)
 
     with open(DB_PATH, encoding='utf-8') as f:
         _raw_db = json.load(f)

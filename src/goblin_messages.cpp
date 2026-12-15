@@ -576,6 +576,8 @@ void goblin::setup_messages()
     //   950000000+id:      BloodMsg (message-builder vocabulary words - generic
     //                      enemy-type labels for the vanilla build: "skeleton",
     //                      "demi-human", ... localized in all languages)
+    //   1000000000+id:     WeaponName for weapon ids >= 100M (Elden Tweaks 101000000+),
+    //                      band [1100M, 1600M); at +100M they would read ProtectorName
     // NpcName has two ID ranges in vanilla+ERR: small ids (Patches=130900,
     // Garris=137600) and 9MMMMVVV "Characters" (Stray Mimic Tear=903320300).
     // With +700M offset, small ids land in [700M..800M); the large 9MMMMVVV ids
@@ -583,6 +585,7 @@ void goblin::setup_messages()
     // Legacy (pre-offset): raw PlaceName IDs < 100M for location names
     std::set<int32_t> goods_ids_needed;      // GoodsName FMG, slot 10
     std::set<int32_t> weapon_ids_needed;     // WeaponName FMG, slot 11
+    std::set<int32_t> weapon_hi_ids_needed;  // WeaponName FMG, weapon ids >= 100M (offset 1000M)
     std::set<int32_t> protector_ids_needed;  // ProtectorName FMG, slot 12
     std::set<int32_t> accessory_ids_needed;  // AccessoryName FMG, slot 13
     std::set<int32_t> gem_ids_needed;        // GemName FMG, slot 14
@@ -603,6 +606,8 @@ void goblin::setup_messages()
             if (tid <= 0) continue;
             if (tid >= 1600000000 && tid < 1700000000)   // NpcName "Characters" hi-range (9MMMMVVV+700M)
                 npc_name_ids_needed.insert(tid);
+            else if (tid >= 1100000000 && tid < 1600000000) // WeaponName, weapon ids >= 100M (offset 1000M)
+                weapon_hi_ids_needed.insert(tid);
             else if (tid >= 950000000 && tid < 960000000) // BloodMsg vocabulary (offset 950M)
                 bloodmsg_ids_needed.insert(tid);
             else if (tid >= 900000000)          // TutorialTitle (enemy names)
@@ -758,9 +763,9 @@ void goblin::setup_messages()
     // PlaceName at its offset-encoded id, so refresh_loot_from_itemlot() can
     // point a marker's textId1 at whatever item the live ItemLotParam now gives.
     // first-hit-wins across layers (dlc02 → dlc01 → base), same as the targeted
-    // walk. ammo_as_is: WeaponName ammo ids (>=50M) are stored unshifted.
+    // walk. weapon_bands: WeaponName ids >= 100M take +1000M (encode_live_item).
     auto copy_fmg_all_layered = [&](std::initializer_list<int> slots, int32_t offset_base,
-                                    const char *label, bool ammo_as_is) -> int
+                                    const char *label, bool weapon_bands) -> int
     {
         std::unordered_set<int32_t> seen;
         int total = 0;
@@ -793,7 +798,8 @@ void goblin::setup_messages()
                             ? reinterpret_cast<const wchar_t *>(s_off)
                             : reinterpret_cast<const wchar_t *>(f + s_off);
                         if (!text || !text[0]) continue;
-                        int32_t enc = (ammo_as_is && id >= 50000000) ? id : id + offset_base;
+                        if (weapon_bands && id >= 600000000) continue;   // fits no band
+                        int32_t enc = (weapon_bands && id >= 100000000) ? id + 1000000000 : id + offset_base;
                         new_entries.push_back({enc, text});
                         copied++;
                     }
@@ -837,18 +843,12 @@ void goblin::setup_messages()
     // GoodsName. Offset 500M.
     copy_fmg_layered(goods_slots, goods_ids_needed, 500000000, "GoodsName");
 
-    // WeaponName. Ammo IDs are stored as-is (>=50M), weapon IDs are offset by 100M.
+    // WeaponName. Weapon (and ammo) ids are offset by 100M; weapon ids >= 100M by 1000M.
+    for (auto [weapon_offset_ids, weapon_offset] :
+         {std::pair<std::set<int32_t> *, int32_t>{&weapon_ids_needed, 100000000},
+          std::pair<std::set<int32_t> *, int32_t>{&weapon_hi_ids_needed, 1000000000}})
     {
-        std::set<int32_t> ammo_ids, weapon_offset_ids;
-        for (int32_t tid : weapon_ids_needed)
-        {
-            if (tid >= 100000000)
-                weapon_offset_ids.insert(tid);
-            else
-                ammo_ids.insert(tid);
-        }
-        copy_fmg_layered(weapon_slots, ammo_ids, 0, "WeaponName(ammo)");
-        copy_fmg_layered(weapon_slots, weapon_offset_ids, 100000000, "WeaponName(weapon)");
+        copy_fmg_layered(weapon_slots, *weapon_offset_ids, weapon_offset, "WeaponName(weapon)");
 
         // A lot can hand a weapon out at an upgrade level: id = base + affinity*100 + level
         // (ERTE lot 16000690 gives 17030004, Serpent-Hunter +4). WeaponName keys only the
@@ -857,15 +857,15 @@ void goblin::setup_messages()
         // and the icon table use. Only leftovers: an overhaul's real row with non-zero last digits
         // (VINS 2020001, Reborn 17050001) has its own string and was satisfied above.
         std::map<int32_t, std::vector<int32_t>> leveled_by_base;
-        for (int32_t key : weapon_offset_ids)
-            if (const int32_t level = (key - 100000000) % 100)
+        for (int32_t key : *weapon_offset_ids)
+            if (const int32_t level = (key - weapon_offset) % 100)
                 leveled_by_base[key - level].push_back(key);
         if (!leveled_by_base.empty())
         {
             std::set<int32_t> base_keys;
             for (const auto &kv : leveled_by_base) base_keys.insert(kv.first);
             const size_t mark = new_entries.size();
-            copy_fmg_layered(weapon_slots, base_keys, 100000000, "WeaponName(level-0 base)");
+            copy_fmg_layered(weapon_slots, base_keys, weapon_offset, "WeaponName(level-0 base)");
             const size_t end = new_entries.size();
             int named = 0;
             for (size_t i = mark; i < end; ++i)
@@ -876,7 +876,7 @@ void goblin::setup_messages()
                 for (int32_t key : it->second)
                 {
                     new_entries.push_back({key, text});
-                    weapon_offset_ids.erase(key);
+                    weapon_offset_ids->erase(key);
                     ++named;
                 }
             }
@@ -903,7 +903,7 @@ void goblin::setup_messages()
         copy_fmg_all_layered(goods_slots, 500000000, "GoodsName", false);
         // Ammo is +100M like every other weapon now (encode_live_item and the icon table agree);
         // the "ids >= 50M stay raw" rule went with it - it also caught the 60M-68M DLC weapons.
-        copy_fmg_all_layered(weapon_slots, 100000000, "WeaponName", false);
+        copy_fmg_all_layered(weapon_slots, 100000000, "WeaponName", true);
         copy_fmg_all_layered(protector_slots, 200000000, "ProtectorName", false);
         copy_fmg_all_layered(accessory_slots, 300000000, "AccessoryName", false);
         copy_fmg_all_layered(gem_slots, 400000000, "GemName", false);

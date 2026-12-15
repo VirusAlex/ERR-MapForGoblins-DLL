@@ -351,6 +351,7 @@ struct NearbyEntry
 // t1=item,t2=loc; enemy-drop loot is t1=item,t2=enemy,t3=loc; a boss marker is
 // t1=enemy,t2=loc - so we go by id range, never by slot index:
 //   loot item:    [50M, 600M)   (weapon 100M / protector 200M / … / goods 500M)
+//                 + [1100M, 1600M) (weapon ids >= 100M, +1000M)
 //   location:     (0, 50M)      raw PlaceName, minus logic sentinels
 //   drop source:  >= 700M       (NpcName +700M, enemy +900M, BloodMsg +950M, +1.6B)
 // (COMPOSE location ids 999M+ are a runtime-only hybrid override, never present
@@ -364,7 +365,8 @@ static void classify_textids(const from::paramdef::WORLD_MAP_POINT_PARAM_ST &d,
     for (int32_t v : slots)
     {
         if (v <= 0) continue;
-        if (v >= 50000000 && v < 600000000) { if (!item_tid)  item_tid = v; }
+        if ((v >= 50000000 && v < 600000000) || (v >= 1100000000 && v < 1600000000))
+                                            { if (!item_tid)  item_tid = v; }
         else if (v >= 700000000)            { if (!enemy_tid) enemy_tid = v; }
         else if (v < 50000000 && v != 5000 && v != 5100 && v != 5300 && v != 8800)
                                             { if (!loc_tid)   loc_tid = v; }

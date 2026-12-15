@@ -519,12 +519,22 @@ inline int32_t encode_live_item(int32_t item_id, int32_t cat)
         // "ammo" also caught every DLC weapon (60M-68M), so encode(live) never equalled the
         // baked textId for those and the live-loot path relabelled unchanged items; the icon
         // table (generate_loot_massedit._encode_item) now uses this same rule.
-        case 2: return item_id + 100000000;                                       // weapon / ammo
+        // Weapon ids >= 100M (Elden Tweaks ships 101000000+) take +1000M, their own band
+        // [1100M, 1600M), instead of running into ProtectorName (generate_loot.encode_item_textid).
+        case 2:
+            if (item_id >= 600000000) return 0;
+            return item_id + (item_id < 100000000 ? 100000000 : 1000000000);      // weapon / ammo
         case 3: return item_id + 200000000;                                       // protector
         case 4: return item_id + 300000000;                                       // accessory
         case 5: return item_id + 400000000;                                       // gem (ash of war)
         default: return 0;
     }
+}
+
+// Is this ORIGINAL encoded textId an item name (any family encode_live_item produces)?
+inline bool is_item_textid(int32_t v)
+{
+    return (v >= 50000000 && v < 600000000) || (v >= 1100000000 && v < 1600000000);
 }
 
 // Spoiler-free (config::anonymousLoot) constants. The generic label reuses the
@@ -2983,7 +2993,7 @@ static void apply_loot_settings()
         // encoded baked_text1, write the collision-proof remapped id (the string
         // lives at the fresh id setup_messages allocated; remap_textid is identity
         // for an unmapped key).
-        if (lr.baked_text1 >= 50000000 && lr.baked_text1 < 600000000)
+        if (is_item_textid(lr.baked_text1))
         {
             int32_t label = lr.baked_text1;
             if (anon)
@@ -3324,8 +3334,8 @@ void goblin::refresh_loot_from_itemlot()
 
         // Classify the item-name slot by the ORIGINAL encoded baked_text1 (the
         // live textId1 now holds a remapped fresh id, which no longer carries the
-        // 50M..600M item band), and write the collision-proof remapped id.
-        const bool item_slot = (lr.baked_text1 >= 50000000 && lr.baked_text1 < 600000000);
+        // item band), and write the collision-proof remapped id.
+        const bool item_slot = is_item_textid(lr.baked_text1);
         if (do_anon)
         {
             if (item_slot)

@@ -72,6 +72,12 @@ gardenofeyes_mod_dir =
 # the other overlays). Example: C:\Mods\TheAgeOfNight\mod
 ageofnight_mod_dir =
 
+# Optional: path to Elden Tweaks' me3 package dir (the 'Elden Tweaks-3.0-Release' folder holding its
+# regulation.bin, map/, event/, msg/), for the eldentweaks build profile (build.bat ... --eldentweaks).
+# game_dir must also be set and UXM-unpacked (partial overlay -> staged merged-over-vanilla, same as
+# the other overlays). Example: C:\Mods\EldenTweaks\Elden Tweaks-3.0-Release
+eldentweaks_mod_dir =
+
 # Optional: path to SmithBox install (only needed by some research scripts
 # under tools/_*.py — not required by the core build pipeline).
 # Example: C:\Tools\Smithbox_2_1_2_2016_02_16_a

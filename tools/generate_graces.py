@@ -53,8 +53,11 @@ def main():
     bwp = read_param(bnd, 'BonfireWarpParam', paramdefs)
     fields = {'areaNo', 'gridXNo', 'gridZNo', 'posX', 'posY', 'posZ',
               'eventflagId', 'textId1', 'dispMask00', 'dispMask01',
-              'dispMask02', 'bonfireEntityId'}
+              'dispMask02', 'bonfireEntityId', 'bonfireSubCategoryId'}
     data = param_to_dict(bwp, fields)
+    # Travel-menu group -> its tab (the region it is listed under), for the nameless-grace label.
+    group_tab = {gid: g.get('tabId', 0) for gid, g in param_to_dict(
+        read_param(bnd, 'BonfireWarpSubCategoryParam', paramdefs), {'tabId'}).items()}
 
     sink = rowsink.RowSink()
     # Row-ID base = this category's z-order slot (lower base -> drawn on top).
@@ -132,8 +135,21 @@ def main():
         # small cosmetic price for correct post-Dreambrew hiding.
         disable_flag = 1035469430 if rid == 62354601 else flag
         if PLACENAME_IDS and tid1 not in PLACENAME_IDS:
+            # The tile's location, or the grace's own travel-menu group (its BonfireWarpSubCategoryParam
+            # row id is the PlaceName id the game shows as the group header), whichever is more exact.
+            # The group wins when it sits inside the tile's location (its tab IS that location: ERR
+            # grace 111001, group 11102 "Lord Contender's Hall" under 11100 "Roundtable Hold") or when
+            # the tile resolves only coarsely - nothing, or the area-level name of a tile with no
+            # sub-area of its own, which can be another map (ERR 2.3.11.4 grace 329000 on m32_90:
+            # area level 32000 "Morne Tunnel", group 11101 "Gilded Court"). Otherwise the tile's exact
+            # name stays (Convergence grace 341003: 34100 "Divine Tower of Limgrave", not its broader
+            # group 61001 "Stormhill").
             loc = resolve_location_id_at(tile, float(row.get('posX', 0.0)), float(row.get('posY', 0.0)),
                                          float(row.get('posZ', 0.0)))
+            group = row.get('bonfireSubCategoryId', 0)
+            coarse = loc <= 0 or (loc == area * 1000 and gxc != 0)
+            if group in PLACENAME_IDS and (coarse or group_tab.get(group) == loc):
+                loc = group
             if loc <= 0:
                 # Overworld tile with no interior location: the BloodMsg vocabulary word
                 # "grace" (32032, +950M encoding), which every language has.
